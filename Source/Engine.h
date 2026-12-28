@@ -81,9 +81,16 @@ public:
         for (auto& t : tracks)
         {
             if (! t->arm) continue;
+            if (t->isAudio && t->instrument)
+            {
+                auto notes = std::make_unique<Take>();
+                notes->track = t.get(); notes->start = recordStart;
+                takes.push_back (std::move (notes));
+            }
             auto take = std::make_unique<Take>();
             take->track = t.get();
             take->start = recordStart;
+            take->isAudio = t->isAudio;
             if (t->isAudio)
             {
                 recordFolder.createDirectory();
@@ -119,11 +126,13 @@ public:
         {
             Clip c;
             c.start = take->start;
-            if (take->track->isAudio)
+            if (take->isAudio)
             {
                 take->writer.reset();                  // chiude il file
                 auto data = std::make_shared<AudioData>();
                 if (! loadAudio (take->file, *data)) continue;
+                if (take->track->instrument && data->buffer.getMagnitude (0, data->buffer.getNumSamples()) < 0.001f)
+                    continue;                          // nessun microfono: restano solo le note
                 c.length = data->buffer.getNumSamples() / data->sampleRate * bpm / 60.0;
                 c.audio = data;
             }
@@ -225,8 +234,6 @@ public:
             auto& t = *tp;
             juce::MidiBuffer midi, live;
             t.live.removeNextBlockOfMessages (live, n);
-            Take* take = nullptr;
-            if (recording) for (auto& k : takes) if (k->track == &t) take = k.get();
 
             if (notesOff || panicNow) releaseNotes (t, midi, 0);
             if (panicNow)
@@ -245,16 +252,18 @@ public:
                 renderClips (t, seg[s], perSample, midi, audio);
             }
 
-            if (take != nullptr && run)
-            {
-                if (t.isAudio)
+            if (recording && run)
+                for (auto& take : takes)
                 {
-                    const float* chans[2] = { inputChannel (t, 0, in, numIn), inputChannel (t, 1, in, numIn) };
-                    if (take->writer != nullptr && chans[0] != nullptr) take->writer->write (chans, n);
+                    if (take->track != &t) continue;
+                    if (take->isAudio)
+                    {
+                        const float* chans[2] = { inputChannel (t, 0, in, numIn), inputChannel (t, 1, in, numIn) };
+                        if (take->writer != nullptr && chans[0] != nullptr) take->writer->write (chans, n);
+                    }
+                    else
+                        for (auto m : live) record (*take, m.getMessage(), pos - (n - m.samplePosition) * perSample);
                 }
-                else
-                    for (auto m : live) record (*take, m.getMessage(), pos - (n - m.samplePosition) * perSample);
-            }
             midi.addEvents (live, 0, n, 0);
 
             if (t.isAudio)
@@ -272,7 +281,14 @@ public:
                         if (auto* src = inputChannel (t, c, in, numIn)) audio.addFrom (c, 0, src, n);
             }
 
-            if (t.instrument) runPlugin (*t.instrument, audio, midi, true);
+            if (t.instrument && t.isAudio)          // lo strumento si aggiunge all'audio della traccia
+            {
+                juce::AudioBuffer<float> played (2, n);
+                played.clear();
+                runPlugin (*t.instrument, played, midi, true);
+                for (int c = 0; c < 2; ++c) audio.addFrom (c, 0, played, c, 0, n);
+            }
+            else if (t.instrument) runPlugin (*t.instrument, audio, midi, true);
             else if (! t.isAudio) t.synth.render (audio, midi, sampleRate);
             for (auto& e : t.effects) runPlugin (*e, audio, midi, false);
 
@@ -332,6 +348,7 @@ private:
     struct Take
     {
         Track* track = nullptr;
+        bool isAudio = false;
         double start = 0, furthest = 0;
         std::vector<Note> notes;
         std::vector<Event> events;

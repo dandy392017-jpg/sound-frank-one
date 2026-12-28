@@ -6,16 +6,18 @@ namespace Act
 {
     enum Type { Play, Stop, Record, Loop, Rewind, Forward, Metronome, Undo, Redo, Save, Quantize, View,
                 TrackPrev, TrackNext, BankPrev, BankNext, OpenPlugin, Panic, AddMarker,
-                Master, Volume, Pan, Param, Arm, Solo, Mute, Select, NumTypes };
+                Master, Volume, Pan, Param, Arm, Solo, Mute, Select,
+                MlKnob, MlFader, MlEncoder, MlClick, NumTypes };
 
-    inline bool isContinuous (int t) { return t == Master || t == Volume || t == Pan || t == Param; }
-    inline bool isPerStrip (int t)   { return t >= Volume; }
+    inline bool isContinuous (int t) { return t == Master || t == Volume || t == Pan || t == Param || t == MlKnob || t == MlFader || t == MlEncoder; }
+    inline bool isPerStrip (int t)   { return t >= Volume && t != MlEncoder && t != MlClick; }
     inline const char* name (int t)
     {
         static const char* n[] = { "Play", "Stop", "Registra", "Loop", "Indietro", "Avanti", "Metronomo", "Annulla",
             "Ripeti", "Salva", "Quantizza", "Cambia vista", "Traccia precedente", "Traccia successiva",
             "Banco precedente", "Banco successivo", "Apri plugin", "Panico MIDI", "Marcatore", "Volume master",
-            "Volume", "Pan", "Parametro plugin", "Arma", "Solo", "Muto", "Seleziona" };
+            "Volume", "Pan", "Parametro plugin", "Arma", "Solo", "Muto", "Seleziona",
+            "MiniLab manopola", "MiniLab fader", "MiniLab encoder", "MiniLab click encoder" };
         return n[t];
     }
 }
@@ -41,6 +43,44 @@ public:
     std::atomic<int> selectedTrack { 0 }, bank { 0 };
     std::atomic<KnobMode> knobMode { KnobMode::Pan };
     std::atomic<int> paramPage { 0 };
+    std::atomic<bool> miniLab { false };      // la Oxygen si comporta come una MiniLab 3
+
+    // Messaggi di fabbrica della MiniLab 3 (modalita' Arturia)
+    void miniLabControl (Act::Type a, int strip, float value, int delta)
+    {
+        static const int knobCc[8] = { 74, 71, 76, 77, 93, 18, 19, 16 }, faderCc[4] = { 82, 83, 85, 17 };
+        const juce::String port = "tastiera a schermo";
+        auto cc = [&] (int number, int v) { toTracks (port, juce::MidiMessage::controllerEvent (1, number, juce::jlimit (0, 127, v))); };
+        if (a == Act::MlKnob && strip >= 0 && strip < 8)
+        {
+            auto& v = knobValue[(size_t) strip];
+            v = juce::jlimit (0, 127, delta != 0 ? v + delta * 2 : juce::roundToInt (value * 127.0f));
+            cc (knobCc[strip], v);
+        }
+        else if (a == Act::MlFader && strip >= 0 && strip < 4) cc (faderCc[strip], juce::roundToInt (value * 127.0f));
+        else if (a == Act::MlEncoder)
+        {
+            const int step = delta != 0 ? delta : (value > 0.5f ? 1 : -1);
+            cc (114, 64 + juce::jlimit (-10, 10, step));
+        }
+        else if (a == Act::MlClick) { cc (115, 127); cc (115, 0); }
+    }
+
+    // consegna un messaggio alle tracce che suonano (selezionata o armata)
+    void toTracks (const juce::String& port, const juce::MidiMessage& m)
+    {
+        const juce::ScopedLock sl (engine.lock);
+        const int sel = selectedTrack;
+        for (int i = 0; i < (int) engine.tracks.size(); ++i)
+        {
+            auto& t = *engine.tracks[(size_t) i];
+            if ((t.isAudio && ! t.instrument) || ! (i == sel || t.arm)) continue;
+            if (t.midiInput.isNotEmpty() && t.midiInput != port && port != "tastiera a schermo") continue;
+            auto copy = m;
+            copy.setTimeStamp (juce::Time::getMillisecondCounterHiRes() * 0.001);
+            t.live.addMessageToQueue (copy);
+        }
+    }
 
     // Porta riservata al controllo DAW: Windows "MIDIIN3 (Oxygen Pro 49)", macOS "... Mackie/HUI"
     static bool isControlPort (const juce::String& name)
@@ -134,17 +174,7 @@ public:
         if (m.isSysEx()) return;
 
         // tutto il resto (note, pad, CC, pitch bend, aftertouch) va allo strumento della traccia
-        const juce::ScopedLock sl (engine.lock);
-        const int sel = selectedTrack;
-        for (int i = 0; i < (int) engine.tracks.size(); ++i)
-        {
-            auto& t = *engine.tracks[(size_t) i];
-            if (t.isAudio || ! (i == sel || t.arm)) continue;
-            if (t.midiInput.isNotEmpty() && t.midiInput != port && port != "tastiera a schermo") continue;
-            auto copy = m;
-            copy.setTimeStamp (juce::Time::getMillisecondCounterHiRes() * 0.001);
-            t.live.addMessageToQueue (copy);
-        }
+        toTracks (port, m);
     }
 
     // ---- MIDI Learn
@@ -225,6 +255,7 @@ private:
     std::unique_ptr<juce::MidiOutput> feedback;
     juce::CriticalSection outLock;
     std::array<int, 128> ledState {};
+    std::array<int, 8> knobValue { 64, 64, 64, 64, 64, 64, 64, 64 };
     std::atomic<int> pending { -1 };
     int pendingStrip = 0;
     juce::WeakReference<Controller>::Master masterReference;
@@ -307,7 +338,8 @@ private:
         if (m.isPitchWheel())                              // 8 fader + master
         {
             const float v = m.getPitchWheelValue() / 16383.0f;
-            if (m.getChannel() <= 8)      post (Act::Volume, base + m.getChannel() - 1, v);
+            if (miniLab && m.getChannel() <= 4) post (Act::MlFader, m.getChannel() - 1, v);
+            else if (m.getChannel() <= 8) post (Act::Volume, base + m.getChannel() - 1, v);
             else if (m.getChannel() == 9) post (Act::Master, 0, v);
             return;
         }
@@ -317,6 +349,7 @@ private:
             if (cc >= 16 && cc <= 23)                      // manopole (V-Pot)
             {
                 const int i = cc - 16;
+                if (miniLab) { post (Act::MlKnob, i, 0, d); return; }
                 switch (knobMode.load())
                 {
                     case KnobMode::Pan:    post (Act::Pan, base + i, 0, d); break;
@@ -325,12 +358,18 @@ private:
                     case KnobMode::Sends:  post (Act::Param, paramPage * 8 + i, 0, d); break;
                 }
             }
-            else if (cc == 60) post (d > 0 ? Act::Forward : Act::Rewind);    // jog wheel
+            else if (cc == 60)                                               // jog wheel
+            {
+                if (miniLab) post (Act::MlEncoder, 0, 0, d);
+                else post (d > 0 ? Act::Forward : Act::Rewind);
+            }
             else if (cc == 123 || cc == 120) post (Act::Panic);
             return;
         }
         if (! m.isNoteOn()) return;
         const int n = m.getNoteNumber();
+        if (miniLab && n >= 96 && n <= 99) { post (Act::MlEncoder, 0, 0, (n == 96 || n == 98) ? -1 : 1); return; }
+        if (miniLab && n == 83) { post (Act::MlClick); return; }
         if (n < 8)        post (Act::Arm, base + n);
         else if (n < 16)  post (Act::Solo, base + n - 8);
         else if (n < 24)  post (Act::Mute, base + n - 16);

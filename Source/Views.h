@@ -107,7 +107,7 @@ public:
             g.setColour (juce::Colours::white); g.setFont (juce::FontOptions (16.0f, juce::Font::bold));
             g.drawText (juce::String (i + 1) + ".  " + t.name, 14, y + 6, header - 20, 20, juce::Justification::left);
             g.setColour (ui::text.withAlpha (0.75f)); g.setFont (juce::FontOptions (12.0f));
-            juce::String what = t.isAudio ? juce::String ("AUDIO")
+            juce::String what = t.isAudio ? "AUDIO" + (t.instrument ? " + " + t.instrument->description.name : juce::String())
                           : "MIDI - " + (t.instrument ? t.instrument->description.name : juce::String ("suono interno"));
             for (auto& f : t.effects) what << " + " << f->description.name;
             g.drawText (what, 14, y + 27, header - 20, 16, juce::Justification::left);
@@ -198,7 +198,7 @@ public:
         auto* t = session.track();
         if (t == nullptr || m.y < ruler) return;
         if (m.x < header) { session.openEditor (session.selectedTrack); return; }
-        if (t->isAudio || session.clip() != nullptr) return;
+        if ((t->isAudio && ! t->instrument) || session.clip() != nullptr) return;
         session.checkpoint();
         {
             const juce::ScopedLock sl (session.engine.lock);
@@ -239,7 +239,7 @@ public:
     {
         g.fillAll (ui::bg);
         auto* c = session.clip();
-        if (c == nullptr || session.track()->isAudio)
+        if (c == nullptr || c->audio != nullptr)
         {
             g.setColour (ui::text);
             g.drawText ("Fai doppio clic su una traccia MIDI per creare una clip, poi selezionala.", getLocalBounds(), juce::Justification::centred);
@@ -282,7 +282,7 @@ public:
     {
         auto* c = session.clip();
         hit = -1;
-        if (c == nullptr || session.track()->isAudio || m.x < keys) return;
+        if (c == nullptr || c->audio != nullptr || m.x < keys) return;
         session.checkpoint();
         const juce::ScopedLock sl (session.engine.lock);
         for (int i = (int) c->notes.size(); --i >= 0;)
@@ -350,7 +350,7 @@ public:
         juce::Slider pan { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
         juce::Slider fader { juce::Slider::LinearVertical, juce::Slider::TextBoxBelow };
         juce::TextButton mute { "M" }, solo { "S" }, arm { "R" };
-        juce::TextButton input, fx { "+ FX / preset" }, listen { "Ascolta" };
+        juce::TextButton input, fx { "+ VST / preset" }, listen { "Ascolta" };
         float level = 0;
         Strip()
         {
@@ -444,7 +444,8 @@ public:
                 s.input.setButtonText (session.inputText (t));
                 s.listen.setVisible (t.isAudio);
                 s.listen.setToggleState (t.monitor, juce::dontSendNotification);
-                s.fx.setButtonText (t.effects.empty() ? juce::String ("+ FX / preset") : "FX: " + juce::String ((int) t.effects.size()) + " / preset");
+                const int plugins = (int) t.effects.size() + (t.instrument ? 1 : 0);
+                s.fx.setButtonText (plugins == 0 ? juce::String ("+ VST / preset") : "VST: " + juce::String (plugins) + " / preset");
             }
             s.repaint();
         }

@@ -45,6 +45,7 @@ static int runSelfTest (const juce::File& plugin)
     run (60);
     check (run (10) < 0.001f, "il suono interno si spegne al rilascio");
 
+    view->setMiniLab (false);
     view->startGuide();
     c.handle (keys, juce::MidiMessage (0xb0, 50, 127));
     view->nextStep();
@@ -173,6 +174,46 @@ static int runSelfTest (const juce::File& plugin)
     c.handle (keys, juce::MidiMessage (0xb0, 21, 127));
     check (e.tracks[2]->volume > 0.0f, "MIDI Learn di una manopola");
     c.clearBindings();
+
+    {
+        view->newProject();
+        view->selectTrack (2);                                  // traccia audio
+        auto& a = *e.tracks[2];
+        juce::OwnedArray<juce::PluginDescription> again;
+        for (auto* f : fm.getFormats())
+            if (f->fileMightContainThisPluginType (plugin.getFullPathName()))
+                SafeScanner().findPluginTypesFor (*f, again, plugin.getFullPathName());
+        check (again.size() == 1 && view->loadPlugin (*again[0], true, 2) && a.name.startsWith ("Audio"), "strumento VST su traccia audio");
+        view->addFile (juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("sf1-tono0.wav"));
+        e.removeTrack (3);                                      // riusa il file come clip della traccia 3
+        AudioData tone;
+        check (loadAudio (juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("sf1-tono0.wav"), tone), "file di prova");
+        Clip clip; clip.length = 2; clip.audio = std::make_shared<AudioData> (tone);
+        a.clips.push_back (clip);
+        e.seek (0); e.play(); const float only = run (8); e.stop(); e.position = 0.0;
+        c.handle (keys, juce::MidiMessage::noteOn (1, 60, 0.9f));
+        e.play(); const float both = run (8); e.stop(); e.position = 0.0;
+        c.handle (keys, juce::MidiMessage::noteOff (1, 60)); run (40);
+        check (only > 0.01f && both > only * 1.3f, "audio e strumento suonano insieme");
+
+        a.clips.clear(); a.arm = true; a.input = -1;
+        view->setMiniLab (true);
+        e.seek (0); note (95); run (4);
+        cc (16, 3);                                             // manopola 1
+        c.handle (daw, juce::MidiMessage (0xe0, 0x7f, 0x7f));   // fader 1
+        note (97);                                              // encoder
+        note (83);                                              // click
+        run (6); note (93); run (4);
+        auto has = [&] (int number, int value) {
+            for (auto& cl : a.clips) for (auto& ev : cl.events)
+                if (ev.message.isController() && ev.message.getControllerNumber() == number && ev.message.getControllerValue() == value) return true;
+            return false; };
+        check (has (74, 70), "MiniLab: manopola 1 -> CC 74");
+        check (has (82, 127), "MiniLab: fader 1 -> CC 82");
+        check (has (114, 65), "MiniLab: encoder -> CC 114");
+        check (has (115, 127), "MiniLab: click -> CC 115");
+        view->setMiniLab (false);
+    }
 
     std::cout << (failures == 0 ? "TUTTO OK" : "ERRORI: " + std::to_string (failures)) << std::endl;
     return failures;

@@ -132,6 +132,8 @@ public:
         button (bAddMidi,  [this] { session.engine.addTrack (false); selectTrack ((int) session.engine.tracks.size() - 1); });
         button (bImport,   [this] { importFile(); });
         arrange.onFiles = [this] (const juce::StringArray& files) { for (auto& f : files) addFile (juce::File (f)); };
+        button (bMini,     [this] { setMiniLab (! controller.miniLab); });
+        controller.miniLab = settings().getBoolValue ("miniLab", false);
         button (bRew,  [this] { perform (Act::Rewind, 0, 1, 0); });
         button (bStop, [this] { perform (Act::Stop, 0, 1, 0); });
         button (bPlay, [this] { perform (Act::Play, 0, 1, 0); });
@@ -236,9 +238,11 @@ public:
             case Act::Solo:        withTrack ([] (Track& t) { t.solo = ! t.solo; }); break;
             case Act::Mute:        withTrack ([] (Track& t) { t.mute = ! t.mute; }); break;
             case Act::Select:      selectTrack (strip); break;
+            case Act::MlKnob: case Act::MlFader: case Act::MlEncoder: case Act::MlClick:
+                controller.miniLabControl (a, strip, value, delta); break;
             case Act::NumTypes:    break;
         }
-        if (! Act::isContinuous (a)) refresh();
+        if (! Act::isContinuous (a) && a != Act::MlClick) refresh();
     }
 
     void monitor (const juce::String& text) override { log (text); }
@@ -278,6 +282,14 @@ public:
     }
 
     void refresh() { arrange.repaint(); piano.repaint(); mixer.refresh(); resizeMixer(); }
+
+    void setMiniLab (bool on)
+    {
+        controller.miniLab = on;
+        settings().setValue ("miniLab", on);
+        log (on ? "Modalita' MiniLab 3: manopole 1-8, fader 1-4 ed encoder vanno allo strumento"
+                : "Modalita' MiniLab 3 spenta: i controlli comandano la DAW");
+    }
 
     // ---------------- ingressi
     juce::StringArray audioInputs()
@@ -414,6 +426,23 @@ public:
         for (int i = 0; i < 8; ++i) steps.push_back ({ Act::Volume, i });
         steps.push_back ({ Act::Master, 0 });
         for (int i = 0; i < 8; ++i) steps.push_back ({ Act::Param, i });
+        runSteps();
+    }
+    void startMiniGuide()
+    {
+        controller.cancelLearn();
+        controller.clearBindings();
+        controller.guided = true;
+        setMiniLab (true);
+        steps.clear();
+        for (int i = 0; i < 8; ++i) steps.push_back ({ Act::MlKnob, i });
+        for (int i = 0; i < 4; ++i) steps.push_back ({ Act::MlFader, i });
+        steps.push_back ({ Act::MlEncoder, 0 });
+        steps.push_back ({ Act::MlClick, 0 });
+        runSteps();
+    }
+    void runSteps()
+    {
         step = -1;
         bSkip.setVisible (true); bEnd.setVisible (true);
         resized();
@@ -429,6 +458,10 @@ public:
         if (a == Act::Volume) what = "FADER " + juce::String (s + 1);
         if (a == Act::Param)  what = "MANOPOLA " + juce::String (s + 1);
         if (a == Act::Master) what = "FADER 9 (master)";
+        if (a == Act::MlKnob)    what = "MANOPOLA " + juce::String (s + 1);
+        if (a == Act::MlFader)   what = "FADER " + juce::String (s + 1);
+        if (a == Act::MlEncoder) what = "GIRA l'encoder";
+        if (a == Act::MlClick)   what = "PREMI l'encoder";
         guideText = "Passo " + juce::String (step + 1) + " di " + juce::String ((int) steps.size())
                       + ": muovi o premi sulla tastiera  ->  " + what;
     }
@@ -458,7 +491,7 @@ public:
     void pickPlugin (bool instrument)
     {
         auto* t = session.track();
-        if (instrument && (t == nullptr || t->isAudio)) { log ("Seleziona una traccia MIDI."); return; }
+        if (instrument && t == nullptr) { log ("Seleziona una traccia."); return; }
         juce::Array<juce::PluginDescription> types;
         for (auto& d : known.getTypes()) if (d.isInstrument == instrument) types.add (d);
         juce::PopupMenu m;
@@ -500,7 +533,7 @@ public:
             const juce::ScopedLock sl (e.lock);
             old = std::move (t.instrument);
             t.instrument = std::move (slot);
-            t.name = d.name;
+            if (! t.isAudio) t.name = d.name;
         }
         else { const juce::ScopedLock sl (e.lock); t.effects.push_back (std::move (slot)); }
         log ("Caricato " + d.name + " (" + d.pluginFormatName + ")");
@@ -554,7 +587,7 @@ public:
         const int ti = session.selectedTrack;
         juce::PopupMenu m;
         m.addItem ("Aggiungi effetto VST...", [this] { pickPlugin (false); });
-        if (! t->isAudio) m.addItem ("Scegli strumento VST...", [this] { pickPlugin (true); });
+        m.addItem ("Scegli strumento VST...", [this] { pickPlugin (true); });
         m.addSeparator();
         auto entry = [this, &m] (const juce::String& title, juce::AudioPluginInstance* p, juce::PopupMenu sub)
         {
@@ -956,6 +989,8 @@ public:
                 for (int s = 0; s < 8; ++s) sub.addItem (juce::String (s + 1), [this, a, s] { startLearn (a, s); });
                 learn.addSubMenu (Act::name (a), sub);
             }
+            m.addItem ("Modalita' MiniLab 3 (per Analog Lab)", true, controller.miniLab, [this] { setMiniLab (! controller.miniLab); });
+            item ("Configurazione guidata MiniLab 3 (tastiera in Preset)", [this] { startMiniGuide(); });
             item ("Configurazione guidata tastiera", [this] { startGuide(); });
             item ("Configurazione standard (cancella le assegnazioni)", [this] { endGuide(); controller.clearBindings(); });
             m.addSeparator();
@@ -1010,7 +1045,7 @@ public:
         put (bLoop, 60); put (bClick, 100); put (tempo, 160); put (clock, 130);
         bar = r.removeFromTop (40).reduced (6, 5);
         put (bAddAudio, 140); put (bAddMidi, 130); put (bImport, 180); bar.removeFromLeft (30);
-        put (bInstr, 120); put (bFx, 90); put (bOpen, 130);
+        put (bInstr, 120); put (bFx, 90); put (bOpen, 130); bar.removeFromLeft (30); put (bMini, 170);
         auto foot = r.removeFromBottom (controller.guided ? 34 : 22);
         if (controller.guided) { bEnd.setBounds (foot.removeFromRight (90).reduced (3)); bSkip.setBounds (foot.removeFromRight (90).reduced (3)); }
         status.setBounds (foot);
@@ -1053,6 +1088,7 @@ private:
         bRec.setColour (juce::TextButton::buttonColourId, e.recording ? ui::rec : ui::line);
         bLoop.setColour (juce::TextButton::buttonColourId, e.looping ? ui::accent : ui::line);
         bClick.setColour (juce::TextButton::buttonColourId, e.metronome ? ui::accent : ui::line);
+        bMini.setColour (juce::TextButton::buttonColourId, controller.miniLab ? ui::accent : ui::line);
         if (e.playing && arrange.xOf (p) > arrange.getWidth() - 40) arrange.first = std::floor (p / 4) * 4;
         if (e.playing && p < arrange.first) arrange.first = std::floor (p / 4) * 4;
         arrange.repaint();
@@ -1073,7 +1109,7 @@ private:
             const char* modes[] = { "Pan", "Volume", "Plugin", "Send/Plugin pag. 2" };
             const auto names = controller.connectedNames();
             status.setText ("MIDI: " + (names.isEmpty() ? juce::String ("nessun dispositivo") : names.joinIntoString (", "))
-                              + "    |    Manopole: " + modes[(int) controller.knobMode.load()]
+                              + "    |    Manopole: " + (controller.miniLab ? "MiniLab 3" : modes[(int) controller.knobMode.load()])
                               + "    |    Banco " + juce::String (controller.bank + 1), juce::dontSendNotification);
         }
         controller.updateLeds();
@@ -1107,9 +1143,9 @@ private:
 
     juce::MenuBarComponent menu;
     juce::TextButton bRew { "<< Indietro" }, bStop { "Stop" }, bPlay { "Play" }, bRec { "Registra" }, bFwd { "Avanti >>" }, bLoop { "Loop" },
-                     bClick { "Metronomo" }, bInstr { "+ Strumento" }, bFx { "+ FX" }, bOpen { "Plugin traccia" };
+                     bClick { "Metronomo" }, bInstr { "+ Strumento" }, bFx { "+ FX" }, bOpen { "VST e preset" };
     juce::Slider tempo;
-    juce::TextButton bAddAudio { "+ Traccia audio" }, bAddMidi { "+ Traccia MIDI" }, bImport { "Importa audio / MIDI" };
+    juce::TextButton bAddAudio { "+ Traccia audio" }, bAddMidi { "+ Traccia MIDI" }, bImport { "Importa audio / MIDI" }, bMini { "Modalita' MiniLab 3" };
     juce::TextButton bSkip { "Salta" }, bEnd { "Fine" };
     std::unique_ptr<AutoScan> autoScan;
     std::vector<std::pair<Act::Type, int>> steps;
