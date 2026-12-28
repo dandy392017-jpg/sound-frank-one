@@ -116,6 +116,10 @@ public:
         if (auto x = settings().getXmlValue ("bindings")) controller.loadBindings (*x);
 
         session.changed = [this] { refresh(); };
+        session.inputText = [this] (const Track& t) { return inputText (t); };
+        session.pickInput = [this] (int i) { pickInput (i); };
+        session.pickEffect = [this] (int i) { selectTrack (i); pickPlugin (false); };
+        session.pluginMenu = [this] (int i) { selectTrack (i); openPluginMenu(); };
         session.checkpoint = [this] { pushUndo(); };
         session.select = [this] (int i) { selectTrack (i); };
         session.openEditor = [this] (int i) { openInstrument (i); };
@@ -158,8 +162,8 @@ public:
         tabs.addTab ("Tastiera", ui::bg, &keyboard, false);
         keyboardState.addListener (&screenKeys);
 
-        if (auto x = settings().getXmlValue ("audio")) devices.initialise (2, 2, x.get(), true);
-        else devices.initialiseWithDefaultDevices (2, 2);
+        if (auto x = settings().getXmlValue ("audio")) devices.initialise (32, 2, x.get(), true);
+        else devices.initialiseWithDefaultDevices (32, 2);
         devices.addAudioCallback (&session.engine);
 
         controller.refreshDevices();
@@ -274,6 +278,122 @@ public:
     }
 
     void refresh() { arrange.repaint(); piano.repaint(); mixer.refresh(); resizeMixer(); }
+
+    // ---------------- ingressi
+    juce::StringArray audioInputs()
+    {
+        juce::StringArray names;
+        if (auto* d = devices.getCurrentAudioDevice())
+        {
+            const auto all = d->getInputChannelNames();
+            const auto active = d->getActiveInputChannels();
+            for (int i = 0; i < all.size(); ++i) if (active[i]) names.add (all[i]);
+        }
+        return names;
+    }
+    juce::StringArray midiKeyboards()
+    {
+        juce::StringArray names;
+        for (auto& n : controller.connectedNames()) if (! Controller::isControlPort (n)) names.add (n);
+        return names;
+    }
+    juce::String inputText (const Track& t)
+    {
+        if (t.isAudio)
+        {
+            const auto in = audioInputs();
+            if (t.input < 0) return "Ingresso: nessuno";
+            if (t.input >= in.size()) return "Ingresso: non disponibile";
+            return "Mic/In: " + in[t.input] + (t.stereoInput ? " (stereo)" : "");
+        }
+        if (t.midiInput.isNotEmpty()) return "MIDI: " + t.midiInput;
+        const auto k = midiKeyboards();
+        return "MIDI: " + (k.isEmpty() ? juce::String ("nessuna tastiera") : k.joinIntoString (", "));
+    }
+    void pickInput (int i)
+    {
+        if (! juce::isPositiveAndBelow (i, (int) session.engine.tracks.size())) return;
+        selectTrack (i);
+        auto* t = session.engine.tracks[(size_t) i].get();
+        juce::PopupMenu m;
+        auto set = [this, i] (std::function<void (Track&)> fn)
+        {
+            const juce::ScopedLock sl (session.engine.lock);
+            if (i < (int) session.engine.tracks.size()) fn (*session.engine.tracks[(size_t) i]);
+        };
+        if (t->isAudio)
+        {
+            const auto in = audioInputs();
+            m.addSectionHeader ("Ingresso audio della traccia");
+            m.addItem ("Nessuno", true, t->input < 0, [set] { set ([] (Track& x) { x.input = -1; }); });
+            for (int c = 0; c < in.size(); ++c)
+                m.addItem (in[c], true, t->input == c && ! t->stereoInput, [set, c] { set ([c] (Track& x) { x.input = c; x.stereoInput = false; }); });
+            for (int c = 0; c + 1 < in.size(); c += 2)
+                m.addItem ("Stereo: " + in[c] + " + " + in[c + 1], true, t->input == c && t->stereoInput,
+                           [set, c] { set ([c] (Track& x) { x.input = c; x.stereoInput = true; }); });
+            if (in.isEmpty()) m.addItem (-1, "Nessun microfono attivo: controlla la scheda audio", false);
+        }
+        else
+        {
+            m.addSectionHeader ("Tastiera / dispositivo MIDI della traccia");
+            m.addItem ("Tutti i dispositivi", true, t->midiInput.isEmpty(), [set] { set ([] (Track& x) { x.midiInput.clear(); }); });
+            for (auto& n : midiKeyboards())
+                m.addItem (n, true, t->midiInput == n, [set, n] { set ([n] (Track& x) { x.midiInput = n; }); });
+        }
+        m.addSeparator();
+        m.addItem ("Impostazioni scheda audio e MIDI...", [this] { showAudioSettings(); });
+        m.showMenuAsync (juce::PopupMenu::Options());
+    }
+
+    void showAudioSettings()
+    {
+        auto* s = new juce::AudioDeviceSelectorComponent (devices, 0, 32, 2, 2, false, false, true, false);
+        s->setSize (520, 480);
+        juce::DialogWindow::LaunchOptions o;
+        o.content.setOwned (s); o.dialogTitle = "Scheda audio"; o.dialogBackgroundColour = ui::panel;
+        o.launchAsync();
+    }
+
+    // ---------------- preset dei plugin
+    bool writePreset (juce::AudioPluginInstance& p, const juce::File& f)
+    {
+        juce::MemoryBlock data;
+        if (f.hasFileExtension ("vstpreset"))
+        {
+            if (auto* v3 = p.getVST3Client()) data = v3->getPreset();
+        }
+        else p.getStateInformation (data);
+        return data.getSize() > 0 && f.replaceWithData (data.getData(), data.getSize());
+    }
+    bool readPreset (juce::AudioPluginInstance& p, const juce::File& f)
+    {
+        juce::MemoryBlock data;
+        if (! f.loadFileAsData (data) || data.getSize() == 0) return false;
+        const juce::ScopedLock sl (p.getCallbackLock());
+        if (f.hasFileExtension ("vstpreset"))
+        {
+            auto* v3 = p.getVST3Client();
+            return v3 != nullptr && v3->setPreset (data);
+        }
+        p.setStateInformation (data.getData(), (int) data.getSize());
+        return true;
+    }
+    void presetDialog (juce::AudioPluginInstance* p, bool saving)
+    {
+        choose (saving ? "Salva preset" : "Carica preset", "*.vstpreset;*.sf1preset", saving, [this, p, saving] (juce::File f)
+        {
+            bool stillThere = false;
+            for (auto& t : session.engine.tracks)
+            {
+                if (t->instrument && t->instrument->instance.get() == p) stillThere = true;
+                for (auto& fx : t->effects) stillThere = stillThere || fx->instance.get() == p;
+            }
+            if (! stillThere) return;
+            if (saving && ! f.hasFileExtension ("vstpreset;sf1preset")) f = f.withFileExtension ("sf1preset");
+            const bool ok = saving ? writePreset (*p, f) : readPreset (*p, f);
+            log (ok ? juce::String (saving ? "Preset salvato: " : "Preset caricato: ") + f.getFileName() : juce::String ("Preset non riuscito."));
+        });
+    }
 
     // ---------------- plugin
     void startAutoScan()
@@ -431,46 +551,65 @@ public:
     {
         auto* t = session.track();
         if (t == nullptr) return;
+        const int ti = session.selectedTrack;
         juce::PopupMenu m;
-        if (t->instrument) m.addItem (1, "Strumento: " + t->instrument->description.name);
-        for (int i = 0; i < (int) t->effects.size(); ++i)
+        m.addItem ("Aggiungi effetto VST...", [this] { pickPlugin (false); });
+        if (! t->isAudio) m.addItem ("Scegli strumento VST...", [this] { pickPlugin (true); });
+        m.addSeparator();
+        auto entry = [this, &m] (const juce::String& title, juce::AudioPluginInstance* p, juce::PopupMenu sub)
+        {
+            sub.addItem ("Apri finestra", [this, p] { openWindow (*p); });
+            sub.addItem ("Carica preset da file...", [this, p] { presetDialog (p, false); });
+            sub.addItem ("Salva preset su file...", [this, p] { presetDialog (p, true); });
+            if (p->getNumPrograms() > 1)
+            {
+                juce::PopupMenu programs;
+                for (int i = 0; i < juce::jmin (512, p->getNumPrograms()); ++i)
+                    programs.addItem (p->getProgramName (i), true, p->getCurrentProgram() == i, [p, i] { p->setCurrentProgram (i); });
+                sub.addSubMenu ("Preset interni", programs);
+            }
+            m.addSubMenu (title, sub);
+        };
+        if (t->instrument)
         {
             juce::PopupMenu sub;
-            sub.addItem (100 + i, "Apri");
-            sub.addItem (200 + i, "Bypass", true, t->effects[(size_t) i]->bypass);
-            sub.addItem (300 + i, "Rimuovi");
-            m.addSubMenu ("FX: " + t->effects[(size_t) i]->description.name, sub);
+            sub.addItem ("Rimuovi", [this, ti] { removePlugin (ti, -1); });
+            entry ("Strumento: " + t->instrument->description.name, t->instrument->instance.get(), sub);
         }
-        if (t->instrument) m.addItem (2, "Rimuovi strumento");
-        if (m.getNumItems() == 0) m.addItem (-1, "Nessun plugin sulla traccia", false);
-        const int ti = session.selectedTrack;
-        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (bOpen), [this, ti] (int r)
+        for (int i = 0; i < (int) t->effects.size(); ++i)
         {
-            auto& e = session.engine;
-            if (r <= 0 || ti >= (int) e.tracks.size()) return;
-            auto& tr = *e.tracks[(size_t) ti];
-            if (r == 1) openInstrument (ti);
-            else if (r == 2 && tr.instrument)
+            auto& slot = *t->effects[(size_t) i];
+            juce::PopupMenu sub;
+            sub.addItem ("Bypass", true, slot.bypass, [this, ti, i]
             {
-                closeWindows (tr.instrument->instance.get());
-                std::unique_ptr<PluginSlot> dead;
-                const juce::ScopedLock sl (e.lock); dead = std::move (tr.instrument);
-            }
-            else if (r >= 100)
-            {
-                const size_t i = (size_t) (r % 100);
-                if (i >= tr.effects.size()) return;
-                if (r < 200) openWindow (*tr.effects[i]->instance);
-                else if (r < 300) tr.effects[i]->bypass = ! tr.effects[i]->bypass;
-                else
-                {
-                    closeWindows (tr.effects[i]->instance.get());
-                    std::unique_ptr<PluginSlot> dead;
-                    const juce::ScopedLock sl (e.lock);
-                    dead = std::move (tr.effects[i]); tr.effects.erase (tr.effects.begin() + (long) i);
-                }
-            }
-        });
+                const juce::ScopedLock sl (session.engine.lock);
+                auto& tr = *session.engine.tracks[(size_t) ti];
+                if (i < (int) tr.effects.size()) tr.effects[(size_t) i]->bypass = ! tr.effects[(size_t) i]->bypass;
+            });
+            sub.addItem ("Rimuovi", [this, ti, i] { removePlugin (ti, i); });
+            entry ("FX: " + slot.description.name, slot.instance.get(), sub);
+        }
+        m.showMenuAsync (juce::PopupMenu::Options());
+    }
+
+    void removePlugin (int ti, int fx)   // fx = -1: strumento
+    {
+        auto& e = session.engine;
+        if (! juce::isPositiveAndBelow (ti, (int) e.tracks.size())) return;
+        auto& tr = *e.tracks[(size_t) ti];
+        std::unique_ptr<PluginSlot> dead;
+        if (fx < 0)
+        {
+            if (! tr.instrument) return;
+            closeWindows (tr.instrument->instance.get());
+            const juce::ScopedLock sl (e.lock); dead = std::move (tr.instrument);
+        }
+        else if (fx < (int) tr.effects.size())
+        {
+            closeWindows (tr.effects[(size_t) fx]->instance.get());
+            const juce::ScopedLock sl (e.lock);
+            dead = std::move (tr.effects[(size_t) fx]); tr.effects.erase (tr.effects.begin() + fx);
+        }
     }
 
     // ---------------- annulla / quantizza
@@ -555,6 +694,8 @@ public:
             auto* tx = x.createNewChildElement ("TRACK");
             tx->setAttribute ("name", t->name);  tx->setAttribute ("audio", t->isAudio);
             tx->setAttribute ("volume", t->volume); tx->setAttribute ("pan", t->pan);
+            tx->setAttribute ("input", t->input); tx->setAttribute ("stereoInput", t->stereoInput);
+            tx->setAttribute ("monitor", t->monitor); tx->setAttribute ("midiInput", t->midiInput);
             tx->setAttribute ("mute", t->mute);  tx->setAttribute ("solo", t->solo); tx->setAttribute ("arm", t->arm);
             if (t->instrument) tx->addChildElement (slotXml (*t->instrument, "instrument"));
             for (auto& f : t->effects) tx->addChildElement (slotXml (*f, "effect"));
@@ -615,6 +756,8 @@ public:
             }
             auto* t = e.addTrack (tx->getBoolAttribute ("audio"));
             t->name = tx->getStringAttribute ("name");
+            t->input = tx->getIntAttribute ("input", 0); t->stereoInput = tx->getBoolAttribute ("stereoInput");
+            t->monitor = tx->getBoolAttribute ("monitor"); t->midiInput = tx->getStringAttribute ("midiInput");
             t->volume = (float) tx->getDoubleAttribute ("volume", 0.7937); t->pan = (float) tx->getDoubleAttribute ("pan");
             t->mute = tx->getBoolAttribute ("mute"); t->solo = tx->getBoolAttribute ("solo"); t->arm = tx->getBoolAttribute ("arm");
             for (auto* cx : tx->getChildIterator())
@@ -823,14 +966,7 @@ public:
         }
         else
         {
-            item ("Audio e MIDI...", [this]
-            {
-                auto* s = new juce::AudioDeviceSelectorComponent (devices, 0, 2, 2, 2, false, false, true, false);
-                s->setSize (520, 420);
-                juce::DialogWindow::LaunchOptions o;
-                o.content.setOwned (s); o.dialogTitle = "Scheda audio"; o.dialogBackgroundColour = ui::panel;
-                o.launchAsync();
-            });
+            item ("Audio e MIDI...", [this] { showAudioSettings(); });
             item ("Plugin: scansiona i VST3 adesso", [this] { autoScan.reset(); startAutoScan(); });
             item ("Plugin: cerca e gestisci...", [this] { scanPlugins(); });
         }
@@ -878,13 +1014,13 @@ public:
         auto foot = r.removeFromBottom (controller.guided ? 34 : 22);
         if (controller.guided) { bEnd.setBounds (foot.removeFromRight (90).reduced (3)); bSkip.setBounds (foot.removeFromRight (90).reduced (3)); }
         status.setBounds (foot);
-        tabs.setBounds (r.removeFromBottom (juce::jmax (260, r.getHeight() * 2 / 5)));
+        tabs.setBounds (r.removeFromBottom (juce::jmax (310, r.getHeight() * 2 / 5)));
         arrange.setBounds (r);
         resizeMixer();
     }
     void resizeMixer()
     {
-        mixer.setSize (juce::jmax (mixerView.getWidth(), ((int) session.engine.tracks.size() + 1) * 84),
+        mixer.setSize (juce::jmax (mixerView.getWidth(), ((int) session.engine.tracks.size() + 1) * 124),
                        juce::jmax (0, mixerView.getHeight() - mixerView.getScrollBarThickness()));
     }
 

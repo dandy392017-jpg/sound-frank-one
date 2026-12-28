@@ -249,20 +249,28 @@ public:
             {
                 if (t.isAudio)
                 {
-                    if (take->writer != nullptr && numIn > 0 && in[0] != nullptr)
-                    {
-                        const float* chans[2] = { in[0], numIn > 1 && in[1] != nullptr ? in[1] : in[0] };
-                        take->writer->write (chans, n);
-                    }
+                    const float* chans[2] = { inputChannel (t, 0, in, numIn), inputChannel (t, 1, in, numIn) };
+                    if (take->writer != nullptr && chans[0] != nullptr) take->writer->write (chans, n);
                 }
                 else
                     for (auto m : live) record (*take, m.getMessage(), pos - (n - m.samplePosition) * perSample);
             }
             midi.addEvents (live, 0, n, 0);
 
-            if (t.isAudio && t.arm && numIn > 0 && in[0] != nullptr)   // monitoraggio ingresso
-                for (int c = 0; c < 2; ++c)
-                    audio.addFrom (c, 0, numIn > c && in[c] != nullptr ? in[c] : in[0], n);
+            if (t.isAudio)
+            {
+                const float* left = inputChannel (t, 0, in, numIn);
+                float peak = 0.0f;
+                if (left != nullptr)
+                {
+                    const auto range = juce::FloatVectorOperations::findMinAndMax (left, n);
+                    peak = juce::jmax (-range.getStart(), range.getEnd());
+                }
+                t.inputLevel = juce::jmax (peak, t.inputLevel * 0.85f);
+                if (t.monitor)                          // ascolto del microfono / strumento
+                    for (int c = 0; c < 2; ++c)
+                        if (auto* src = inputChannel (t, c, in, numIn)) audio.addFrom (c, 0, src, n);
+            }
 
             if (t.instrument) runPlugin (*t.instrument, audio, midi, true);
             else if (! t.isAudio) t.synth.render (audio, midi, sampleRate);
@@ -351,6 +359,13 @@ private:
         p.setIsLooping (looping);
         p.setLoopPoints (LoopPoints { loopStart, loopEnd });
         return p;
+    }
+
+    static const float* inputChannel (const Track& t, int side, const float* const* in, int numIn)
+    {
+        if (in == nullptr || t.input < 0 || t.input >= numIn) return nullptr;
+        const int ch = t.stereoInput && side == 1 && t.input + 1 < numIn ? t.input + 1 : t.input;
+        return in[ch];
     }
 
     static void releaseNotes (Track& t, juce::MidiBuffer& midi, int offset)

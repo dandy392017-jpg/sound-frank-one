@@ -84,6 +84,10 @@ struct Track
     float pan = 0.0f;                         // -1..1
     bool mute = false, solo = false, arm = false;
     float level = 0.0f;                       // meter
+    int input = 0;                            // primo canale d'ingresso (audio), -1 = nessuno
+    bool stereoInput = false, monitor = false;
+    float inputLevel = 0.0f;
+    juce::String midiInput;                   // vuoto = tutti i dispositivi
     std::vector<Clip> clips;
     std::unique_ptr<PluginSlot> instrument;
     SimpleSynth synth;

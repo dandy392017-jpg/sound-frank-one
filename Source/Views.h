@@ -16,6 +16,8 @@ struct Session
     std::function<void()> checkpoint;         // salva per Annulla
     std::function<void (int)> select;
     std::function<void (int)> openEditor;     // apre lo strumento della traccia
+    std::function<juce::String (const Track&)> inputText;
+    std::function<void (int)> pickInput, pickEffect, pluginMenu;
 
     Track* track()  { return juce::isPositiveAndBelow (selectedTrack, (int) engine.tracks.size())
                                ? engine.tracks[(size_t) selectedTrack].get() : nullptr; }
@@ -28,7 +30,7 @@ struct Session
 class Arrange : public juce::Component, public juce::FileDragAndDropTarget
 {
 public:
-    static constexpr int header = 260, ruler = 28, rowH = 78, btnW = 68;
+    static constexpr int header = 280, ruler = 28, rowH = 100, btnW = 60;
     std::function<void (const juce::StringArray&)> onFiles;
     bool isInterestedInFileDrag (const juce::StringArray&) override { return true; }
     void filesDropped (const juce::StringArray& f, int, int) override { if (onFiles) onFiles (f); }
@@ -105,20 +107,24 @@ public:
             g.setColour (juce::Colours::white); g.setFont (juce::FontOptions (16.0f, juce::Font::bold));
             g.drawText (juce::String (i + 1) + ".  " + t.name, 14, y + 6, header - 20, 20, juce::Justification::left);
             g.setColour (ui::text.withAlpha (0.75f)); g.setFont (juce::FontOptions (12.0f));
-            g.drawText (t.isAudio ? juce::String ("AUDIO")
-                          : "MIDI - " + (t.instrument ? t.instrument->description.name : juce::String ("suono interno")),
-                        14, y + 27, header - 20, 16, juce::Justification::left);
+            juce::String what = t.isAudio ? juce::String ("AUDIO")
+                          : "MIDI - " + (t.instrument ? t.instrument->description.name : juce::String ("suono interno"));
+            for (auto& f : t.effects) what << " + " << f->description.name;
+            g.drawText (what, 14, y + 27, header - 20, 16, juce::Justification::left);
+            g.setColour (ui::accent.withAlpha (0.18f)); g.fillRoundedRectangle (12.0f, (float) y + 45, (float) header - 20, 19.0f, 3.0f);
+            g.setColour (juce::Colours::white);
+            g.drawText (session.inputText (t), 18, y + 45, header - 32, 19, juce::Justification::left);
             g.setFont (juce::FontOptions (14.0f));
-            const char* lbl[] = { "Muto", "Solo", "Rec" };
-            const bool on[] = { t.mute, t.solo, t.arm };
-            const juce::Colour col[] = { juce::Colours::orange, juce::Colours::yellow, ui::rec };
-            for (int k = 0; k < 3; ++k)
+            const char* lbl[] = { "Muto", "Solo", "Rec", "Ascolta" };
+            const bool on[] = { t.mute, t.solo, t.arm, t.monitor };
+            const juce::Colour col[] = { juce::Colours::orange, juce::Colours::yellow, ui::rec, juce::Colours::limegreen };
+            for (int k = 0; k < (t.isAudio ? 4 : 3); ++k)
             {
-                juce::Rectangle<int> r (14 + k * (btnW + 6), y + 46, btnW, 24);
+                juce::Rectangle<int> r (14 + k * (btnW + 4), y + 69, btnW, 22);
                 g.setColour (on[k] ? col[k] : ui::line); g.fillRoundedRectangle (r.toFloat(), 3.0f);
                 g.setColour (on[k] ? juce::Colours::black : ui::text); g.drawText (lbl[k], r, juce::Justification::centred);
             }
-            g.setColour (juce::Colours::limegreen); g.fillRect (14, y + rowH - 6, (int) (juce::jmin (1.0f, t.level) * (header - 28)), 4);
+            g.setColour (juce::Colours::limegreen); g.fillRect (14, y + rowH - 6, (int) (juce::jmin (1.0f, juce::jmax (t.level, t.inputLevel)) * (header - 28)), 4);
             g.setColour (ui::line); g.drawHorizontalLine (y + rowH - 1, 0.0f, (float) getWidth());
         }
         const int below = ruler + juce::jmax (0, (int) e.tracks.size() - firstRow) * rowH;
@@ -149,11 +155,12 @@ public:
         auto& t = *e.tracks[(size_t) i];
         if (m.x < header)
         {
-            const int y = (m.y - ruler) % rowH, k = (m.x - 14) / (btnW + 6);
-            if (y >= 46 && y < 70 && m.x >= 14 && k < 3 && (m.x - 14) % (btnW + 6) < btnW)
+            const int y = (m.y - ruler) % rowH, k = (m.x - 14) / (btnW + 4);
+            if (y >= 45 && y < 64) { session.pickInput (i); return; }
+            if (y >= 69 && y < 91 && m.x >= 14 && k < (t.isAudio ? 4 : 3) && (m.x - 14) % (btnW + 4) < btnW)
             {
                 const juce::ScopedLock sl (e.lock);
-                bool& b = k == 0 ? t.mute : (k == 1 ? t.solo : t.arm);
+                bool& b = k == 0 ? t.mute : (k == 1 ? t.solo : (k == 2 ? t.arm : t.monitor));
                 b = ! b;
             }
             session.modified();
@@ -343,10 +350,13 @@ public:
         juce::Slider pan { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
         juce::Slider fader { juce::Slider::LinearVertical, juce::Slider::TextBoxBelow };
         juce::TextButton mute { "M" }, solo { "S" }, arm { "R" };
+        juce::TextButton input, fx { "+ FX / preset" }, listen { "Ascolta" };
         float level = 0;
         Strip()
         {
-            for (auto* c : std::initializer_list<juce::Component*> { &name, &pan, &fader, &mute, &solo, &arm }) addAndMakeVisible (c);
+            for (auto* c : std::initializer_list<juce::Component*> { &name, &pan, &fader, &mute, &solo, &arm, &input, &fx, &listen }) addAndMakeVisible (c);
+            listen.setClickingTogglesState (true);
+            listen.setColour (juce::TextButton::buttonOnColourId, juce::Colours::green);
             name.setJustificationType (juce::Justification::centred);
             pan.setRange (-1, 1); pan.setDoubleClickReturnValue (true, 0);
             fader.setRange (0, 1);
@@ -361,7 +371,10 @@ public:
         {
             auto r = getLocalBounds().reduced (3);
             name.setBounds (r.removeFromTop (18));
-            pan.setBounds (r.removeFromTop (34));
+            input.setBounds (r.removeFromTop (22).reduced (0, 1));
+            fx.setBounds (r.removeFromTop (22).reduced (0, 1));
+            listen.setBounds (r.removeFromTop (22).reduced (0, 1));
+            pan.setBounds (r.removeFromTop (38));
             auto b = r.removeFromTop (20); const int w = b.getWidth() / 3;
             mute.setBounds (b.removeFromLeft (w)); solo.setBounds (b.removeFromLeft (w)); arm.setBounds (b);
             fader.setBounds (r.withTrimmedRight (8));
@@ -369,7 +382,7 @@ public:
         void paint (juce::Graphics& g) override
         {
             g.fillAll (ui::panel);
-            const int h = getHeight() - 100;
+            const int h = juce::jmax (0, fader.getHeight() - 24);
             const int v = (int) (juce::jmin (1.0f, level) * h);
             g.setColour (ui::clip); g.fillRect (getWidth() - 9, getHeight() - 24 - v, 4, v);
         }
@@ -391,6 +404,7 @@ public:
                 if (isMaster)
                 {
                     s->pan.setVisible (false); s->mute.setVisible (false); s->solo.setVisible (false); s->arm.setVisible (false);
+                    s->input.setVisible (false); s->fx.setVisible (false); s->listen.setVisible (false);
                     s->fader.onValueChange = [this, s] { session.engine.master = (float) s->fader.getValue(); };
                     continue;
                 }
@@ -401,6 +415,9 @@ public:
                 s->mute.onClick = [set, s] { set ([s] (Track& t) { t.mute = s->mute.getToggleState(); }); };
                 s->solo.onClick = [set, s] { set ([s] (Track& t) { t.solo = s->solo.getToggleState(); }); };
                 s->arm.onClick  = [set, s] { set ([s] (Track& t) { t.arm = s->arm.getToggleState(); }); };
+                s->listen.onClick = [set, s] { set ([s] (Track& t) { t.monitor = s->listen.getToggleState(); }); };
+                s->input.onClick = [this, i] { session.pickInput (i); };
+                s->fx.onClick = [this, i] { session.select (i); session.pluginMenu (i); };
             }
             resized();
         }
@@ -423,14 +440,18 @@ public:
                 s.mute.setToggleState (t.mute, juce::dontSendNotification);
                 s.solo.setToggleState (t.solo, juce::dontSendNotification);
                 s.arm.setToggleState (t.arm, juce::dontSendNotification);
-                s.level = t.level;
+                s.level = juce::jmax (t.level, t.inputLevel);
+                s.input.setButtonText (session.inputText (t));
+                s.listen.setVisible (t.isAudio);
+                s.listen.setToggleState (t.monitor, juce::dontSendNotification);
+                s.fx.setButtonText (t.effects.empty() ? juce::String ("+ FX / preset") : "FX: " + juce::String ((int) t.effects.size()) + " / preset");
             }
             s.repaint();
         }
     }
     void resized() override
     {
-        for (int i = 0; i < strips.size(); ++i) strips[i]->setBounds (i * 84, 0, 82, getHeight());
+        for (int i = 0; i < strips.size(); ++i) strips[i]->setBounds (i * 124, 0, 122, getHeight());
     }
     void paint (juce::Graphics& g) override { g.fillAll (ui::bg); }
 

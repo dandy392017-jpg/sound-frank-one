@@ -79,6 +79,34 @@ static int runSelfTest (const juce::File& plugin)
         view->selectTrack (0);
     }
 
+    {
+        // ingressi microfono: la traccia ascolta e registra il canale scelto
+        auto& a = *e.tracks[2];
+        std::vector<float> silent (256, 0.0f), voice (256, 0.3f);
+        const float* in[] = { silent.data(), voice.data() };
+        auto feed = [&] (int blocks) { float p = 0; for (int i = 0; i < blocks; ++i) { e.process (in, 2, buf); p = juce::jmax (p, buf.getMagnitude (0, 256)); } return p; };
+        a.input = 1; a.monitor = false;
+        check (feed (4) < 0.001f && a.inputLevel > 0.2f, "microfono: livello visibile senza ascolto");
+        a.monitor = true;
+        check (feed (4) > 0.05f, "microfono: ascolto attivo");
+        a.monitor = false; a.arm = true;
+        e.recordFolder = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("sf1-rec");
+        e.seek (0); e.toggleRecord(); feed (100); e.toggleRecord(); e.stop(); feed (2);
+        check (a.clips.size() == 1 && a.clips[0].audio && a.clips[0].audio->buffer.getMagnitude (0, a.clips[0].audio->buffer.getNumSamples()) > 0.2f,
+               "microfono: registrazione dal secondo ingresso");
+        a.clips.clear(); a.arm = false; e.position = 0.0;
+        // filtro del dispositivo MIDI
+        e.tracks[0]->midiInput = "Altra tastiera";
+        c.handle (keys, juce::MidiMessage::noteOn (1, 60, 0.9f));
+        check (run (10) < 0.001f, "traccia legata a un'altra tastiera: non suona");
+        e.tracks[0]->midiInput = keys;
+        c.handle (keys, juce::MidiMessage::noteOn (1, 60, 0.9f));
+        check (run (10) > 0.01f, "traccia legata alla Oxygen: suona");
+        c.handle (keys, juce::MidiMessage::noteOff (1, 60));
+        run (60);
+        e.tracks[0]->midiInput.clear();
+    }
+
     auto& fm = view->formats;
     juce::OwnedArray<juce::PluginDescription> found;
     for (auto* f : fm.getFormats())
@@ -93,6 +121,18 @@ static int runSelfTest (const juce::File& plugin)
         const float before = p->getParameters()[0]->getValue();
         cc (16, 10);
         check (p->getParameters()[0]->getValue() > before + 0.05f, "manopola -> parametro del plugin");
+
+        for (auto ext : { "sf1preset", "vstpreset" })
+        {
+            auto f = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile (juce::String ("sf1-prova.") + ext);
+            auto* param = p->getParameters()[0];
+            param->setValueNotifyingHost (0.8f); run (4);
+            const bool saved = view->writePreset (*p, f);
+            param->setValueNotifyingHost (0.1f); run (4);
+            const bool loaded = view->readPreset (*p, f);
+            run (4);
+            check (saved && loaded && std::abs (param->getValue() - 0.8f) < 0.05f, (juce::String ("salva e carica preset .") + ext).toRawUTF8());
+        }
 
         e.tracks[0]->arm = true;
         note (95); check (e.recording, "Record");

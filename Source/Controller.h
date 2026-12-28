@@ -140,6 +140,7 @@ public:
         {
             auto& t = *engine.tracks[(size_t) i];
             if (t.isAudio || ! (i == sel || t.arm)) continue;
+            if (t.midiInput.isNotEmpty() && t.midiInput != port && port != "tastiera a schermo") continue;
             auto copy = m;
             copy.setTimeStamp (juce::Time::getMillisecondCounterHiRes() * 0.001);
             t.live.addMessageToQueue (copy);
