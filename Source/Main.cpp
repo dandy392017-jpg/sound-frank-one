@@ -328,10 +328,9 @@ public:
                 for (int i = 0; i < (int) tr.size(); ++i)
                     if (tr[(size_t) i]->instrument && tr[(size_t) i]->instrument->instance.get() == ptr) selectTrack (i);
             },
-            [this] (PluginWindow* w)
+            [self = juce::Component::SafePointer<MainView> (this)] (PluginWindow* w)
             {
-                juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainView> (this),
-                                                  win = juce::Component::SafePointer<PluginWindow> (w)]
+                juce::MessageManager::callAsync ([safe = self, win = juce::Component::SafePointer<PluginWindow> (w)]
                 {
                     if (safe == nullptr || win == nullptr) return;
                     safe->windows.removeObject (win.getComponent());
