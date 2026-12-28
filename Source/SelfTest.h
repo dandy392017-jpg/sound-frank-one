@@ -53,6 +53,32 @@ static int runSelfTest (const juce::File& plugin)
     view->endGuide();
     c.clearBindings();
 
+    {
+        // due file audio su due tracce devono suonare insieme
+        const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory);
+        juce::Array<juce::File> files;
+        for (int k = 0; k < 2; ++k)
+        {
+            auto f = dir.getChildFile ("sf1-tono" + juce::String (k) + ".wav");
+            f.deleteFile();
+            juce::AudioBuffer<float> tone (2, 48000);
+            for (int i = 0; i < 48000; ++i) for (int ch = 0; ch < 2; ++ch) tone.setSample (ch, i, 0.2f);
+            std::unique_ptr<juce::OutputStream> os (f.createOutputStream());
+            auto w = juce::WavAudioFormat().createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (48000).withNumChannels (2).withBitsPerSample (24));
+            w->writeFromAudioSampleBuffer (tone, 0, 48000);
+            files.add (f);
+        }
+        const int before = (int) e.tracks.size();
+        auto level = [&] { e.seek (0); e.play(); const float p = run (8); e.stop(); run (4); return p; };
+        view->addFile (files[0]);
+        const float one = level();
+        view->addFile (files[1]);
+        const float two = level();
+        check ((int) e.tracks.size() == before + 2 && one > 0.05f && two > one * 1.8f, "due tracce audio suonano insieme");
+        e.removeTrack (before + 1); e.removeTrack (before);
+        view->selectTrack (0);
+    }
+
     auto& fm = view->formats;
     juce::OwnedArray<juce::PluginDescription> found;
     for (auto* f : fm.getFormats())

@@ -124,6 +124,10 @@ public:
         addAndMakeVisible (menu); menu.setModel (this);
         auto button = [this] (juce::TextButton& b, std::function<void()> fn)
         { addAndMakeVisible (b); b.onClick = std::move (fn); b.setWantsKeyboardFocus (false); };
+        button (bAddAudio, [this] { session.engine.addTrack (true); selectTrack ((int) session.engine.tracks.size() - 1); });
+        button (bAddMidi,  [this] { session.engine.addTrack (false); selectTrack ((int) session.engine.tracks.size() - 1); });
+        button (bImport,   [this] { importFile(); });
+        arrange.onFiles = [this] (const juce::StringArray& files) { for (auto& f : files) addFile (juce::File (f)); };
         button (bRew,  [this] { perform (Act::Rewind, 0, 1, 0); });
         button (bStop, [this] { perform (Act::Stop, 0, 1, 0); });
         button (bPlay, [this] { perform (Act::Play, 0, 1, 0); });
@@ -683,8 +687,15 @@ public:
 
     void importFile()
     {
-        choose ("Importa MIDI o audio", "*.mid;*.midi;*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3", false, [this] (juce::File f)
-        {
+        chooser = std::make_unique<juce::FileChooser> ("Importa audio o MIDI (puoi sceglierne piu' di uno)",
+                      juce::File::getSpecialLocation (juce::File::userMusicDirectory), "*.mid;*.midi;*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3;*.wma");
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                                | juce::FileBrowserComponent::canSelectMultipleItems,
+                              [this] (const juce::FileChooser& fc) { for (auto& f : fc.getResults()) addFile (f); });
+    }
+
+    void addFile (const juce::File& f)
+    {
             auto& e = session.engine;
             pushUndo();
             if (f.hasFileExtension ("mid;midi"))
@@ -729,7 +740,6 @@ public:
                 t->clips.push_back (std::move (c));
             }
             refresh();
-        });
     }
 
     void deleteSelection (bool wholeTrack)
@@ -860,9 +870,11 @@ public:
         menu.setBounds (r.removeFromTop (24));
         auto bar = r.removeFromTop (40).reduced (6, 5);
         auto put = [&bar] (juce::Component& c, int w) { c.setBounds (bar.removeFromLeft (w)); bar.removeFromLeft (4); };
-        put (bRew, 36); put (bStop, 52); put (bPlay, 52); put (bRec, 46); put (bFwd, 36);
-        put (bLoop, 52); put (bClick, 56); put (tempo, 150); put (clock, 120);
-        put (bInstr, 100); put (bFx, 60); put (bOpen, 110);
+        put (bRew, 90); put (bStop, 70); put (bPlay, 70); put (bRec, 90); put (bFwd, 90);
+        put (bLoop, 60); put (bClick, 100); put (tempo, 160); put (clock, 130);
+        bar = r.removeFromTop (40).reduced (6, 5);
+        put (bAddAudio, 140); put (bAddMidi, 130); put (bImport, 180); bar.removeFromLeft (30);
+        put (bInstr, 120); put (bFx, 90); put (bOpen, 130);
         auto foot = r.removeFromBottom (controller.guided ? 34 : 22);
         if (controller.guided) { bEnd.setBounds (foot.removeFromRight (90).reduced (3)); bSkip.setBounds (foot.removeFromRight (90).reduced (3)); }
         status.setBounds (foot);
@@ -958,9 +970,10 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
 
     juce::MenuBarComponent menu;
-    juce::TextButton bRew { "<<" }, bStop { "Stop" }, bPlay { "Play" }, bRec { "Rec" }, bFwd { ">>" }, bLoop { "Loop" },
-                     bClick { "Click" }, bInstr { "+ Strumento" }, bFx { "+ FX" }, bOpen { "Plugin traccia" };
+    juce::TextButton bRew { "<< Indietro" }, bStop { "Stop" }, bPlay { "Play" }, bRec { "Registra" }, bFwd { "Avanti >>" }, bLoop { "Loop" },
+                     bClick { "Metronomo" }, bInstr { "+ Strumento" }, bFx { "+ FX" }, bOpen { "Plugin traccia" };
     juce::Slider tempo;
+    juce::TextButton bAddAudio { "+ Traccia audio" }, bAddMidi { "+ Traccia MIDI" }, bImport { "Importa audio / MIDI" };
     juce::TextButton bSkip { "Salta" }, bEnd { "Fine" };
     std::unique_ptr<AutoScan> autoScan;
     std::vector<std::pair<Act::Type, int>> steps;

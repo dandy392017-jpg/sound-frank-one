@@ -25,10 +25,13 @@ struct Session
 };
 
 // ---------------------------------------------------------------- vista tracce (arrangiamento)
-class Arrange : public juce::Component
+class Arrange : public juce::Component, public juce::FileDragAndDropTarget
 {
 public:
-    static constexpr int header = 190, ruler = 24, rowH = 54;
+    static constexpr int header = 260, ruler = 28, rowH = 78, btnW = 68;
+    std::function<void (const juce::StringArray&)> onFiles;
+    bool isInterestedInFileDrag (const juce::StringArray&) override { return true; }
+    void filesDropped (const juce::StringArray& f, int, int) override { if (onFiles) onFiles (f); }
     float beatW = 24.0f;
     double first = 0.0;
     int firstRow = 0;
@@ -75,6 +78,9 @@ public:
                     g.fillRoundedRectangle (r, 4.0f);
                     if (i == session.selectedTrack && c == session.selectedClip)
                     { g.setColour (juce::Colours::white); g.drawRoundedRectangle (r.reduced (1), 4.0f, 1.5f); }
+                    g.setColour (juce::Colours::white); g.setFont (juce::FontOptions (12.0f));
+                    g.drawText (cl.audio != nullptr ? cl.audio->file.getFileName() : juce::String ("MIDI"),
+                                r.reduced (6, 2).toNearestInt(), juce::Justification::topLeft);
                     g.setColour (juce::Colours::white.withAlpha (0.8f));
                     if (cl.audio != nullptr)
                     {
@@ -95,19 +101,32 @@ public:
             }
             g.setColour (i == session.selectedTrack ? ui::panel.brighter (0.15f) : ui::panel);
             g.fillRect (0, y, header, rowH - 1);
-            g.setColour (ui::text); g.setFont (juce::FontOptions (14.0f));
-            g.drawText (t.name, 8, y + 4, header - 16, 18, juce::Justification::left);
-            const char* lbl[] = { "M", "S", "R" };
+            g.setColour (t.isAudio ? ui::audioClip : ui::clip); g.fillRect (0, y, 6, rowH - 1);
+            g.setColour (juce::Colours::white); g.setFont (juce::FontOptions (16.0f, juce::Font::bold));
+            g.drawText (juce::String (i + 1) + ".  " + t.name, 14, y + 6, header - 20, 20, juce::Justification::left);
+            g.setColour (ui::text.withAlpha (0.75f)); g.setFont (juce::FontOptions (12.0f));
+            g.drawText (t.isAudio ? juce::String ("AUDIO")
+                          : "MIDI - " + (t.instrument ? t.instrument->description.name : juce::String ("suono interno")),
+                        14, y + 27, header - 20, 16, juce::Justification::left);
+            g.setFont (juce::FontOptions (14.0f));
+            const char* lbl[] = { "Muto", "Solo", "Rec" };
             const bool on[] = { t.mute, t.solo, t.arm };
             const juce::Colour col[] = { juce::Colours::orange, juce::Colours::yellow, ui::rec };
             for (int k = 0; k < 3; ++k)
             {
-                juce::Rectangle<int> r (8 + k * 30, y + 27, 26, 20);
+                juce::Rectangle<int> r (14 + k * (btnW + 6), y + 46, btnW, 24);
                 g.setColour (on[k] ? col[k] : ui::line); g.fillRoundedRectangle (r.toFloat(), 3.0f);
                 g.setColour (on[k] ? juce::Colours::black : ui::text); g.drawText (lbl[k], r, juce::Justification::centred);
             }
-            g.setColour (ui::clip); g.fillRect (104, y + 34, (int) (juce::jmin (1.0f, t.level) * 76), 6);
+            g.setColour (juce::Colours::limegreen); g.fillRect (14, y + rowH - 6, (int) (juce::jmin (1.0f, t.level) * (header - 28)), 4);
             g.setColour (ui::line); g.drawHorizontalLine (y + rowH - 1, 0.0f, (float) getWidth());
+        }
+        const int below = ruler + juce::jmax (0, (int) e.tracks.size() - firstRow) * rowH;
+        if (below < getHeight() - 30)
+        {
+            g.setColour (ui::text.withAlpha (0.55f)); g.setFont (juce::FontOptions (15.0f));
+            g.drawText ("Trascina qui i file audio o MIDI: ognuno diventa una traccia e suonano tutte insieme",
+                        header, below, getWidth() - header, 30, juce::Justification::centred);
         }
         const float px = xOf (e.position);
         if (px >= header) { g.setColour (e.recording ? ui::rec : juce::Colours::white); g.fillRect (px, 0.0f, 1.5f, (float) getHeight()); }
@@ -130,8 +149,8 @@ public:
         auto& t = *e.tracks[(size_t) i];
         if (m.x < header)
         {
-            const int y = (m.y - ruler) % rowH, k = (m.x - 8) / 30;
-            if (y >= 27 && y < 47 && m.x >= 8 && k < 3)
+            const int y = (m.y - ruler) % rowH, k = (m.x - 14) / (btnW + 6);
+            if (y >= 46 && y < 70 && m.x >= 14 && k < 3 && (m.x - 14) % (btnW + 6) < btnW)
             {
                 const juce::ScopedLock sl (e.lock);
                 bool& b = k == 0 ? t.mute : (k == 1 ? t.solo : t.arm);
