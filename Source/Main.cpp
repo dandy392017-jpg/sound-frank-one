@@ -134,6 +134,8 @@ public:
         arrange.onFiles = [this] (const juce::StringArray& files) { for (auto& f : files) addFile (juce::File (f)); };
         button (bMini,     [this] { setMiniLab (! controller.miniLab); });
         controller.miniLab = settings().getBoolValue ("miniLab", false);
+        button (bQuiet,    [this] { stopWhistle(); });
+        bQuiet.setColour (juce::TextButton::buttonColourId, ui::rec.darker (0.4f));
         button (bRew,  [this] { perform (Act::Rewind, 0, 1, 0); });
         button (bStop, [this] { perform (Act::Stop, 0, 1, 0); });
         button (bPlay, [this] { perform (Act::Play, 0, 1, 0); });
@@ -289,6 +291,18 @@ public:
         settings().setValue ("miniLab", on);
         log (on ? "Modalita' MiniLab 3: manopole 1-8, fader 1-4 ed encoder vanno allo strumento"
                 : "Modalita' MiniLab 3 spenta: i controlli comandano la DAW");
+    }
+
+    // spegne l'ascolto dei microfoni (causa tipica del fischio) e le note rimaste appese
+    void stopWhistle()
+    {
+        {
+            const juce::ScopedLock sl (session.engine.lock);
+            for (auto& t : session.engine.tracks) t->monitor = false;
+        }
+        session.engine.panic();
+        log ("Ascolto spento su tutte le tracce e note fermate.");
+        refresh();
     }
 
     // ---------------- ingressi
@@ -1045,7 +1059,7 @@ public:
         put (bLoop, 60); put (bClick, 100); put (tempo, 160); put (clock, 130);
         bar = r.removeFromTop (40).reduced (6, 5);
         put (bAddAudio, 140); put (bAddMidi, 130); put (bImport, 180); bar.removeFromLeft (30);
-        put (bInstr, 120); put (bFx, 90); put (bOpen, 130); bar.removeFromLeft (30); put (bMini, 170);
+        put (bInstr, 120); put (bFx, 90); put (bOpen, 130); bar.removeFromLeft (30); put (bMini, 170); put (bQuiet, 130);
         auto foot = r.removeFromBottom (controller.guided ? 34 : 22);
         if (controller.guided) { bEnd.setBounds (foot.removeFromRight (90).reduced (3)); bSkip.setBounds (foot.removeFromRight (90).reduced (3)); }
         status.setBounds (foot);
@@ -1110,7 +1124,8 @@ private:
             const auto names = controller.connectedNames();
             status.setText ("MIDI: " + (names.isEmpty() ? juce::String ("nessun dispositivo") : names.joinIntoString (", "))
                               + "    |    Manopole: " + (controller.miniLab ? "MiniLab 3" : modes[(int) controller.knobMode.load()])
-                              + "    |    Banco " + juce::String (controller.bank + 1), juce::dontSendNotification);
+                              + "    |    Banco " + juce::String (controller.bank + 1)
+                              + "    |    Carico audio " + juce::String (juce::roundToInt (devices.getCpuUsage() * 100)) + "%", juce::dontSendNotification);
         }
         controller.updateLeds();
         if (++saveTicks > 900) { saveTicks = 0; saveSettings(); }
@@ -1145,7 +1160,7 @@ private:
     juce::TextButton bRew { "<< Indietro" }, bStop { "Stop" }, bPlay { "Play" }, bRec { "Registra" }, bFwd { "Avanti >>" }, bLoop { "Loop" },
                      bClick { "Metronomo" }, bInstr { "+ Strumento" }, bFx { "+ FX" }, bOpen { "VST e preset" };
     juce::Slider tempo;
-    juce::TextButton bAddAudio { "+ Traccia audio" }, bAddMidi { "+ Traccia MIDI" }, bImport { "Importa audio / MIDI" }, bMini { "Modalita' MiniLab 3" };
+    juce::TextButton bAddAudio { "+ Traccia audio" }, bAddMidi { "+ Traccia MIDI" }, bImport { "Importa audio / MIDI" }, bQuiet { "Stop fischio" }, bMini { "Modalita' MiniLab 3" };
     juce::TextButton bSkip { "Salta" }, bEnd { "Fine" };
     std::unique_ptr<AutoScan> autoScan;
     std::vector<std::pair<Act::Type, int>> steps;

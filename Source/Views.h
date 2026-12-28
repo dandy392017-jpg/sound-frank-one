@@ -63,7 +63,7 @@ public:
             g.drawVerticalLine ((int) xOf (b), b % 4 == 0 ? 4.0f : (float) ruler, (float) getHeight());
             if (b % 4 == 0) { g.setColour (ui::text); g.drawText (juce::String (b / 4 + 1), (int) xOf (b) + 4, 3, 40, 16, juce::Justification::left); }
         }
-        const juce::ScopedLock sl (e.lock);
+        // nessun lock: le clip cambiano solo in questo stesso thread
         for (int i = firstRow; i < (int) e.tracks.size(); ++i)
         {
             auto& t = *e.tracks[(size_t) i];
@@ -86,12 +86,16 @@ public:
                     g.setColour (juce::Colours::white.withAlpha (0.8f));
                     if (cl.audio != nullptr)
                     {
-                        auto& buf = cl.audio->buffer;
+                        auto& peaks = cl.audio->peaks;
                         const int w = juce::jmax (1, (int) r.getWidth());
-                        const int per = juce::jmax (1, buf.getNumSamples() / w);
-                        for (int px = 0; px < w && px * per + per <= buf.getNumSamples(); ++px)
+                        const int visible = juce::jmin (w, getWidth() - (int) r.getX());
+                        for (int px = juce::jmax (0, header - (int) r.getX()); px < visible; ++px)
                         {
-                            const float m = buf.getMagnitude (0, px * per, per) * r.getHeight() * 0.45f;
+                            const size_t from = (size_t) px * peaks.size() / (size_t) w;
+                            const size_t to = juce::jmin (peaks.size(), juce::jmax (from + 1, (size_t) (px + 1) * peaks.size() / (size_t) w));
+                            float m = 0;
+                            for (size_t k = from; k < to; ++k) m = juce::jmax (m, peaks[k]);
+                            m *= r.getHeight() * 0.45f;
                             g.drawVerticalLine ((int) r.getX() + px, r.getCentreY() - m, r.getCentreY() + m + 1);
                         }
                     }
@@ -245,7 +249,6 @@ public:
             g.drawText ("Fai doppio clic su una traccia MIDI per creare una clip, poi selezionala.", getLocalBounds(), juce::Justification::centred);
             return;
         }
-        const juce::ScopedLock sl (session.engine.lock);
         if (c != shown && ! c->notes.empty())              // centra la vista sulle note della clip
         {
             int lo = 127, hi = 0;

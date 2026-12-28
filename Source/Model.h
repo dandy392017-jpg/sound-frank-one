@@ -5,7 +5,8 @@
 struct Note { double start = 0, length = 1; int pitch = 60; float velocity = 0.8f; int channel = 1; };
 struct Event { double beat = 0; juce::MidiMessage message; };
 
-struct AudioData { juce::File file; juce::AudioBuffer<float> buffer; double sampleRate = 44100; };
+struct AudioData { juce::File file; juce::AudioBuffer<float> buffer; double sampleRate = 44100; std::vector<float> peaks; };
+constexpr int peakStep = 256;               // campioni per ogni picco della forma d'onda
 
 struct Clip
 {
@@ -20,6 +21,7 @@ struct PluginSlot
     std::unique_ptr<juce::AudioPluginInstance> instance;
     juce::PluginDescription description;
     bool bypass = false;
+    juce::AudioBuffer<float> scratch;         // riusato a ogni blocco
 };
 
 // Suono interno: le tracce MIDI senza plugin suonano comunque
@@ -91,6 +93,8 @@ struct Track
     std::vector<Clip> clips;
     std::unique_ptr<PluginSlot> instrument;
     SimpleSynth synth;
+    juce::AudioBuffer<float> mixBuffer, playedBuffer;
+    juce::MidiBuffer midiBuffer, liveBuffer, pluginMidi;
     std::vector<std::unique_ptr<PluginSlot>> effects;
     juce::MidiMessageCollector live;          // MIDI dal vivo verso questa traccia
     std::vector<std::pair<int, int>> sounding; // note della sequenza attive (canale, nota)
@@ -108,5 +112,8 @@ inline bool loadAudio (const juce::File& f, AudioData& d)
     d.file = f; d.sampleRate = r->sampleRate;
     d.buffer.setSize (2, (int) r->lengthInSamples);
     r->read (&d.buffer, 0, (int) r->lengthInSamples, 0, true, true);
+    d.peaks.clear();
+    for (int i = 0; i < d.buffer.getNumSamples(); i += peakStep)
+        d.peaks.push_back (d.buffer.getMagnitude (i, juce::jmin (peakStep, d.buffer.getNumSamples() - i)));
     return true;
 }

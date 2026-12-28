@@ -175,19 +175,40 @@ public:
                                            int n, const juce::AudioIODeviceCallbackContext&) override
     {
         juce::ScopedNoDenormals noDenormals;
-        juce::AudioBuffer<float> mix (2, n);
-        process (in, numIn, mix);
-        for (int c = 0; c < numOut; ++c)
-            if (out[c] != nullptr)
-            {
-                if (c < 2) juce::FloatVectorOperations::copy (out[c], mix.getReadPointer (c), n);
-                else juce::FloatVectorOperations::clear (out[c], n);
-            }
-        if (numOut == 1 && out[0] != nullptr)
+        // Windows puo' chiedere blocchi piu' lunghi del previsto: li spezziamo
+        std::array<const float*, 64> part {};
+        const int inputs = juce::jmin (numIn, (int) part.size());
+        for (int done = 0; done < n;)
         {
-            juce::FloatVectorOperations::add (out[0], mix.getReadPointer (1), n);
-            juce::FloatVectorOperations::multiply (out[0], 0.5f, n);
+            const int count = juce::jmin (n - done, juce::jmax (16, blockSize));
+            for (int c = 0; c < inputs; ++c) part[(size_t) c] = in[c] != nullptr ? in[c] + done : nullptr;
+            output.setSize (2, count, false, false, true);
+            process (part.data(), inputs, output);
+            for (int c = 0; c < numOut; ++c)
+                if (out[c] != nullptr)
+                {
+                    if (c < 2) juce::FloatVectorOperations::copy (out[c] + done, output.getReadPointer (c), count);
+                    else juce::FloatVectorOperations::clear (out[c] + done, count);
+                }
+            if (numOut == 1 && out[0] != nullptr)
+            {
+                juce::FloatVectorOperations::add (out[0] + done, output.getReadPointer (1), count);
+                juce::FloatVectorOperations::multiply (out[0] + done, 0.5f, count);
+            }
+            done += count;
         }
+    }
+
+    // un plugin difettoso non deve rovinare tutto il mix
+    static bool isSane (const juce::AudioBuffer<float>& b)
+    {
+        for (int c = 0; c < b.getNumChannels(); ++c)
+        {
+            const auto* d = b.getReadPointer (c);
+            for (int i = 0; i < b.getNumSamples(); ++i)
+                if (! (std::abs (d[i]) < 64.0f)) return false;
+        }
+        return true;
     }
 
     // una porzione lineare del blocco: [beat, beat+len) a partire dal campione offset
@@ -232,7 +253,8 @@ public:
         for (auto& tp : tracks)
         {
             auto& t = *tp;
-            juce::MidiBuffer midi, live;
+            auto& midi = t.midiBuffer; auto& live = t.liveBuffer;
+            midi.clear(); live.clear();
             t.live.removeNextBlockOfMessages (live, n);
 
             if (notesOff || panicNow) releaseNotes (t, midi, 0);
@@ -244,7 +266,8 @@ public:
                     midi.addEvent (juce::MidiMessage::allSoundOff (ch), 0);
                 }
 
-            juce::AudioBuffer<float> audio (2, n);
+            auto& audio = t.mixBuffer;
+            audio.setSize (2, n, false, false, true);
             audio.clear();
             for (int s = 0; s < numSeg; ++s)
             {
@@ -283,7 +306,8 @@ public:
 
             if (t.instrument && t.isAudio)          // lo strumento si aggiunge all'audio della traccia
             {
-                juce::AudioBuffer<float> played (2, n);
+                auto& played = t.playedBuffer;
+                played.setSize (2, n, false, false, true);
                 played.clear();
                 runPlugin (*t.instrument, played, midi, true);
                 for (int c = 0; c < 2; ++c) audio.addFrom (c, 0, played, c, 0, n);
@@ -292,6 +316,7 @@ public:
             else if (! t.isAudio) t.synth.render (audio, midi, sampleRate);
             for (auto& e : t.effects) runPlugin (*e, audio, midi, false);
 
+            if (! isSane (audio)) audio.clear();
             const bool audible = ! t.mute && (! anySolo || t.solo);
             const float g = audible ? faderToGain (t.volume) : 0.0f;
             const float gl = g * juce::jmin (1.0f, 1.0f - t.pan), gr = g * juce::jmin (1.0f, 1.0f + t.pan);
@@ -303,9 +328,11 @@ public:
 
         juce::MidiBuffer none;
         for (auto& e : masterEffects) runPlugin (*e, mix, none, false);
+        if (! isSane (mix)) mix.clear();
         mix.applyGain (faderToGain (master));
         if (metronome && run)
             for (int s = 0; s < numSeg; ++s) click (mix, seg[s], perSample);
+        limit (mix);
         masterLevel = juce::jmax (mix.getMagnitude (0, n), masterLevel * 0.85f);
         if (run) position = pos;
     }
@@ -408,10 +435,15 @@ private:
                     if (beat < c.start || beat >= c.start + c.length) continue;
                     const double idx = (beat - c.start) * secPerBeat * c.audio->sampleRate;
                     const int k = (int) idx;
-                    if (k < 0 || k + 1 >= src.getNumSamples()) continue;
+                    if (k < 1 || k + 2 >= src.getNumSamples()) continue;
                     const float f = (float) (idx - k);
                     for (int ch = 0; ch < 2; ++ch)
-                        audio.addSample (ch, s.offset + i, src.getSample (ch, k) * (1.0f - f) + src.getSample (ch, k + 1) * f);
+                    {
+                        const float* d = src.getReadPointer (ch) + k - 1;
+                        const float c1 = 0.5f * (d[2] - d[0]), c2 = d[0] - 2.5f * d[1] + 2.0f * d[2] - 0.5f * d[3],
+                                    c3 = 0.5f * (d[3] - d[0]) + 1.5f * (d[1] - d[2]);
+                        audio.addSample (ch, s.offset + i, ((c3 * f + c2) * f + c1) * f + d[1]);
+                    }
                 }
                 continue;
             }
@@ -482,17 +514,31 @@ private:
         auto* p = s.instance.get();
         if (p == nullptr) return;
         const int n = audio.getNumSamples();
-        juce::AudioBuffer<float> io (juce::jmax (2, p->getTotalNumInputChannels(), p->getTotalNumOutputChannels()), n);
+        auto& io = s.scratch;
+        io.setSize (juce::jmax (2, p->getTotalNumInputChannels(), p->getTotalNumOutputChannels()), n, false, false, true);
         io.clear();
         for (int c = 0; c < 2; ++c) io.copyFrom (c, 0, audio, c, 0, n);
         const juce::ScopedLock pl (p->getCallbackLock());
         if (p->isSuspended()) return;
-        juce::MidiBuffer copy (midi);
         if (s.bypass) { if (isInstrument) audio.clear(); return; }
+        juce::MidiBuffer copy (midi);
         p->processBlock (io, copy);
         const int outs = p->getTotalNumOutputChannels();
         if (outs <= 0) return;
         for (int c = 0; c < 2; ++c) audio.copyFrom (c, 0, io, juce::jmin (c, outs - 1), 0, n);
+    }
+
+    // limitatore: tante tracce sommate non devono distorcere
+    juce::AudioBuffer<float> output;
+    float limiterGain = 1.0f;
+    void limit (juce::AudioBuffer<float>& mix)
+    {
+        const int n = mix.getNumSamples();
+        const float peak = mix.getMagnitude (0, n);
+        const float target = peak > 0.97f ? 0.97f / peak : 1.0f;
+        const float next = target < limiterGain ? target : juce::jmin (target, limiterGain + (float) n / (float) sampleRate * 2.0f);
+        mix.applyGainRamp (0, n, target < limiterGain ? target : limiterGain, next);
+        limiterGain = next;
     }
 
     void click (juce::AudioBuffer<float>& mix, const Segment& s, double perSample)

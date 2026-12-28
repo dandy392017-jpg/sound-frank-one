@@ -215,6 +215,36 @@ static int runSelfTest (const juce::File& plugin)
         view->setMiniLab (false);
     }
 
+    {
+        // tante tracce audio insieme, blocchi piu' lunghi del previsto, nessuna distorsione
+        view->newProject();
+        AudioData loud;
+        loud.sampleRate = 44100; loud.buffer.setSize (2, 44100 * 60);
+        for (int i = 0; i < loud.buffer.getNumSamples(); ++i)
+            for (int ch = 0; ch < 2; ++ch) loud.buffer.setSample (ch, i, 0.8f * (float) std::sin (i * 0.031));
+        auto shared = std::make_shared<AudioData> (loud);
+        for (int k = 0; k < 32; ++k) { auto* t = e.addTrack (true); Clip cl; cl.length = 100; cl.audio = shared; t->clips.push_back (cl); }
+        std::vector<float> left (2048), right (2048);
+        float* out[] = { left.data(), right.data() };
+        e.seek (0); e.play();
+        float peak = 0, worstStep = 0;
+        const auto start = juce::Time::getMillisecondCounterHiRes();
+        for (int block = 0; block < 100; ++block)
+        {
+            e.audioDeviceIOCallbackWithContext (nullptr, 0, out, 2, 2048, {});
+            for (int i = 0; i < 2048; ++i)
+            {
+                peak = juce::jmax (peak, std::abs (left[(size_t) i]));
+                if (i > 0) worstStep = juce::jmax (worstStep, std::abs (left[(size_t) i] - left[(size_t) i - 1]));
+            }
+        }
+        const double ms = juce::Time::getMillisecondCounterHiRes() - start, audioMs = 100 * 2048 / 48.0;
+        e.stop(); run (4);
+        std::cout << "  32 tracce: " << ms << " ms per " << audioMs << " ms di audio, picco " << peak << std::endl;
+        check (peak > 0.5f && peak <= 1.0f && worstStep < 0.1f, "32 tracce sommate: si sentono senza distorsione");
+        check (ms < audioMs * 0.5, "32 tracce in tempo reale");
+    }
+
     std::cout << (failures == 0 ? "TUTTO OK" : "ERRORI: " + std::to_string (failures)) << std::endl;
     return failures;
 }
