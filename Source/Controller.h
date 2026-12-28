@@ -156,6 +156,7 @@ public:
         const juce::ScopedLock sl (bindingLock);
         pending = a; pendingStrip = strip;
     }
+    std::atomic<bool> guided { false };     // configurazione guidata in corso
     bool isLearning() const { return pending >= 0; }
     void cancelLearn() { pending = -1; }
     void clearBindings() { const juce::ScopedLock sl (bindingLock); bindings.clear(); }
@@ -257,6 +258,9 @@ private:
         const juce::ScopedLock sl (bindingLock);
         const int status = statusKey (m), d1 = m.isPitchWheel() ? 0 : m.getRawData()[1];
         const bool relative = m.isController() && Act::isContinuous (pending) && isControlPort (port);   // i V-Pot Mackie sono relativi
+        if (guided)   // un controllo gia' assegnato non deve occupare anche il passo successivo
+            for (auto& b : bindings)
+                if (b.port == port && b.status == status && b.data1 == d1) return true;
         bindings.erase (std::remove_if (bindings.begin(), bindings.end(), [&] (const Binding& b)
             { return b.port == port && b.status == status && b.data1 == d1; }), bindings.end());
         bindings.push_back ({ port, status, d1, pending, pendingStrip, relative });

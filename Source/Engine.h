@@ -265,6 +265,7 @@ public:
                     audio.addFrom (c, 0, numIn > c && in[c] != nullptr ? in[c] : in[0], n);
 
             if (t.instrument) runPlugin (*t.instrument, audio, midi, true);
+            else if (! t.isAudio) t.synth.render (audio, midi, sampleRate);
             for (auto& e : t.effects) runPlugin (*e, audio, midi, false);
 
             const bool audible = ! t.mute && (! anySolo || t.solo);

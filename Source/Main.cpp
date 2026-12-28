@@ -19,7 +19,7 @@ struct SafeScanner : public juce::KnownPluginList::CustomScanner
         const auto start = juce::Time::getMillisecondCounter();
         while (child.isRunning())
         {
-            if (shouldExit() || juce::Time::getMillisecondCounter() - start > 120000) { child.kill(); return false; }
+            if (shouldExit() || juce::Thread::currentThreadShouldExit() || juce::Time::getMillisecondCounter() - start > 120000) { child.kill(); return false; }
             juce::Thread::sleep (20);
         }
         auto xml = juce::parseXML (out.getFile());
@@ -71,6 +71,32 @@ public:
 private:
     std::function<void()> focus;
     std::function<void (PluginWindow*)> close;
+};
+
+// ---------------------------------------------------------------- ricerca automatica dei VST3
+struct AutoScan : public juce::Thread
+{
+    AutoScan (juce::AudioPluginFormatManager& f, juce::KnownPluginList& k) : Thread ("scansione"), formats (f), known (k) {}
+    ~AutoScan() override { stopThread (10000); }
+    void run() override
+    {
+        for (auto* format : formats.getFormats())
+        {
+            if (format->getName() != "VST3") continue;
+            juce::PluginDirectoryScanner scanner (known, *format, format->getDefaultLocationsToSearch(), true, juce::File());
+            juce::String name;
+            while (! threadShouldExit())
+            {
+                { const juce::ScopedLock sl (lock); current = scanner.getNextPluginFileThatWillBeScanned(); }
+                if (! scanner.scanNextFile (true, name)) break;
+            }
+        }
+    }
+    juce::String getCurrent() { const juce::ScopedLock sl (lock); return current; }
+    juce::AudioPluginFormatManager& formats;
+    juce::KnownPluginList& known;
+    juce::CriticalSection lock;
+    juce::String current;
 };
 
 // ---------------------------------------------------------------- finestra principale
@@ -135,6 +161,10 @@ public:
         controller.refreshDevices();
         midiList = juce::MidiDeviceListConnection::make ([this] { controller.refreshDevices(); });
 
+        addChildComponent (bSkip); addChildComponent (bEnd);
+        bSkip.onClick = [this] { controller.cancelLearn(); nextStep(); };
+        bEnd.onClick = [this] { endGuide(); };
+
         newProject();
         setSize (1280, 800);
         setWantsKeyboardFocus (true);
@@ -144,6 +174,7 @@ public:
     ~MainView() override
     {
         stopTimer();
+        autoScan.reset();
         midiList.reset();
         controller.closeAll();
         keyboardState.removeListener (&screenKeys);
@@ -241,6 +272,52 @@ public:
     void refresh() { arrange.repaint(); piano.repaint(); mixer.refresh(); resizeMixer(); }
 
     // ---------------- plugin
+    void startAutoScan()
+    {
+        if (autoScan != nullptr) return;
+        log ("Cerco i plugin VST3 installati...");
+        autoScan = std::make_unique<AutoScan> (formats, known);
+        autoScan->startThread();
+    }
+
+    // ---------------- configurazione guidata della tastiera (funziona in qualsiasi modalita')
+    void startGuide()
+    {
+        controller.cancelLearn();
+        controller.clearBindings();
+        controller.guided = true;
+        steps = { { Act::Play, 0 }, { Act::Stop, 0 }, { Act::Record, 0 }, { Act::Loop, 0 }, { Act::Rewind, 0 }, { Act::Forward, 0 } };
+        for (int i = 0; i < 8; ++i) steps.push_back ({ Act::Volume, i });
+        steps.push_back ({ Act::Master, 0 });
+        for (int i = 0; i < 8; ++i) steps.push_back ({ Act::Param, i });
+        step = -1;
+        bSkip.setVisible (true); bEnd.setVisible (true);
+        resized();
+        nextStep();
+    }
+    void nextStep()
+    {
+        if (! controller.guided) return;
+        if (++step >= (int) steps.size()) { endGuide(); return; }
+        const auto [a, s] = steps[(size_t) step];
+        controller.learn (a, s);
+        juce::String what = Act::name (a);
+        if (a == Act::Volume) what = "FADER " + juce::String (s + 1);
+        if (a == Act::Param)  what = "MANOPOLA " + juce::String (s + 1);
+        if (a == Act::Master) what = "FADER 9 (master)";
+        guideText = "Passo " + juce::String (step + 1) + " di " + juce::String ((int) steps.size())
+                      + ": muovi o premi sulla tastiera  ->  " + what;
+    }
+    void endGuide()
+    {
+        controller.guided = false;
+        controller.cancelLearn();
+        bSkip.setVisible (false); bEnd.setVisible (false);
+        resized();
+        saveSettings();
+        log ("Configurazione della tastiera salvata.");
+    }
+
     void scanPlugins()
     {
         auto* list = new juce::PluginListComponent (formats, known,
@@ -726,6 +803,9 @@ public:
                 for (int s = 0; s < 8; ++s) sub.addItem (juce::String (s + 1), [this, a, s] { startLearn (a, s); });
                 learn.addSubMenu (Act::name (a), sub);
             }
+            item ("Configurazione guidata tastiera", [this] { startGuide(); });
+            item ("Configurazione standard (cancella le assegnazioni)", [this] { endGuide(); controller.clearBindings(); });
+            m.addSeparator();
             m.addSubMenu ("MIDI Learn", learn);
             item ("Annulla apprendimento", [this] { controller.cancelLearn(); });
             item ("Cancella tutte le assegnazioni", [this] { controller.clearBindings(); });
@@ -741,6 +821,7 @@ public:
                 o.content.setOwned (s); o.dialogTitle = "Scheda audio"; o.dialogBackgroundColour = ui::panel;
                 o.launchAsync();
             });
+            item ("Plugin: scansiona i VST3 adesso", [this] { autoScan.reset(); startAutoScan(); });
             item ("Plugin: cerca e gestisci...", [this] { scanPlugins(); });
         }
         return m;
@@ -782,7 +863,9 @@ public:
         put (bRew, 36); put (bStop, 52); put (bPlay, 52); put (bRec, 46); put (bFwd, 36);
         put (bLoop, 52); put (bClick, 56); put (tempo, 150); put (clock, 120);
         put (bInstr, 100); put (bFx, 60); put (bOpen, 110);
-        status.setBounds (r.removeFromBottom (22));
+        auto foot = r.removeFromBottom (controller.guided ? 34 : 22);
+        if (controller.guided) { bEnd.setBounds (foot.removeFromRight (90).reduced (3)); bSkip.setBounds (foot.removeFromRight (90).reduced (3)); }
+        status.setBounds (foot);
         tabs.setBounds (r.removeFromBottom (juce::jmax (260, r.getHeight() * 2 / 5)));
         arrange.setBounds (r);
         resizeMixer();
@@ -827,7 +910,16 @@ private:
         arrange.repaint();
         mixer.refresh();
         if (logDirty) { logDirty = false; monitorBox.setText (logLines.joinIntoString ("\n")); monitorBox.moveCaretToEnd(); }
-        if (statusHold > 0) --statusHold;
+        if (controller.guided && ! controller.isLearning()) nextStep();
+        if (autoScan != nullptr && ! autoScan->isThreadRunning())
+        {
+            autoScan.reset();
+            saveSettings();
+            log ("Scansione finita: " + juce::String (known.getNumTypes()) + " plugin trovati.");
+        }
+        if (controller.guided) status.setText (guideText, juce::dontSendNotification);
+        else if (autoScan != nullptr) status.setText ("Cerco i plugin: " + autoScan->getCurrent(), juce::dontSendNotification);
+        else if (statusHold > 0) --statusHold;
         else
         {
             const char* modes[] = { "Pan", "Volume", "Plugin", "Send/Plugin pag. 2" };
@@ -869,6 +961,11 @@ private:
     juce::TextButton bRew { "<<" }, bStop { "Stop" }, bPlay { "Play" }, bRec { "Rec" }, bFwd { ">>" }, bLoop { "Loop" },
                      bClick { "Click" }, bInstr { "+ Strumento" }, bFx { "+ FX" }, bOpen { "Plugin traccia" };
     juce::Slider tempo;
+    juce::TextButton bSkip { "Salta" }, bEnd { "Fine" };
+    std::unique_ptr<AutoScan> autoScan;
+    std::vector<std::pair<Act::Type, int>> steps;
+    int step = 0;
+    juce::String guideText;
     juce::Label clock, status;
     Arrange arrange { session };
     PianoRoll piano { session };
@@ -904,6 +1001,7 @@ public:
             quit(); return;
         }
         window = std::make_unique<Window>();
+        if (window->view->known.getNumTypes() == 0) window->view->startAutoScan();
         if (args.size() == 1 && juce::File::isAbsolutePath (args[0])) window->view->readProject (juce::File (args[0]));
     }
     void shutdown() override { window.reset(); }

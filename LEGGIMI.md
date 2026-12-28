@@ -9,6 +9,11 @@ DAW per Windows ispirata a Cakewalk Sonar, con supporto per M-Audio Oxygen Pro 4
 
 In alternativa carica la cartella in un repository GitHub: l'azione inclusa compila l'exe da sola.
 
+## Novita'
+- Le tracce MIDI senza plugin hanno un suono interno: premi un tasto e senti subito.
+- Al primo avvio i plugin VST3 vengono cercati da soli (guarda la barra in basso).
+- **MIDI e controller > Configurazione guidata tastiera**: il programma chiede di muovere i controlli uno alla volta.
+
 ## Primo avvio
 1. **Opzioni > Audio e MIDI**: scegli la scheda audio (ASIO se disponibile, per la latenza piu' bassa).
 2. **Opzioni > Plugin: cerca e gestisci > Options > Scan for new or updated VST3 plug-ins**.

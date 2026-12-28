@@ -39,6 +39,20 @@ static int runSelfTest (const juce::File& plugin)
     note (25); check (view->session.selectedTrack == 1, "tasto fader -> selezione");
     note (24);
 
+    c.handle (keys, juce::MidiMessage::noteOn (1, 64, 0.9f));
+    check (run (20) > 0.01f, "suono interno senza plugin");
+    c.handle (keys, juce::MidiMessage::noteOff (1, 64));
+    run (60);
+    check (run (10) < 0.001f, "il suono interno si spegne al rilascio");
+
+    view->startGuide();
+    c.handle (keys, juce::MidiMessage (0xb0, 50, 127));
+    view->nextStep();
+    c.handle (keys, juce::MidiMessage (0xb0, 50, 127));
+    check (c.isLearning() && c.bindings.size() == 1, "configurazione guidata: lo stesso controllo non vale due volte");
+    view->endGuide();
+    c.clearBindings();
+
     auto& fm = view->formats;
     juce::OwnedArray<juce::PluginDescription> found;
     for (auto* f : fm.getFormats())

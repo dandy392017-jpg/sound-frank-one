@@ -22,6 +22,60 @@ struct PluginSlot
     bool bypass = false;
 };
 
+// Suono interno: le tracce MIDI senza plugin suonano comunque
+struct SimpleSynth
+{
+    struct Voice { int note = -1; double phase = 0; float gain = 0, env = 0; bool held = false, sustained = false; unsigned age = 0; };
+    std::array<Voice, 16> voices;
+    bool pedal = false;
+    unsigned counter = 0;
+
+    void handle (const juce::MidiMessage& m)
+    {
+        if (m.isNoteOn())
+        {
+            auto* v = &voices[0];
+            for (auto& x : voices) { if (x.note < 0) { v = &x; break; } if (x.age < v->age) v = &x; }
+            *v = { m.getNoteNumber(), 0.0, m.getFloatVelocity() * 0.22f, 0.0f, true, false, ++counter };
+        }
+        else if (m.isNoteOff()) { for (auto& v : voices) if (v.note == m.getNoteNumber() && v.held) { v.held = false; v.sustained = pedal; } }
+        else if (m.isSustainPedalOn()) pedal = true;
+        else if (m.isSustainPedalOff() || m.isAllNotesOff() || m.isAllSoundOff())
+        {
+            pedal = false;
+            for (auto& v : voices) { v.sustained = false; if (! m.isSustainPedalOff()) v.held = false; }
+        }
+    }
+
+    void render (juce::AudioBuffer<float>& out, const juce::MidiBuffer& midi, double rate)
+    {
+        const int n = out.getNumSamples();
+        int pos = 0;
+        auto it = midi.begin();
+        while (pos < n)
+        {
+            while (it != midi.end() && (*it).samplePosition <= pos) { handle ((*it).getMessage()); ++it; }
+            const int end = it != midi.end() ? juce::jmin (n, (*it).samplePosition) : n;
+            for (auto& v : voices)
+            {
+                if (v.note < 0) continue;
+                const double step = juce::MidiMessage::getMidiNoteInHertz (v.note) / rate;
+                for (int i = pos; i < end; ++i)
+                {
+                    const bool on = v.held || v.sustained;
+                    v.env += ((on ? 1.0f : 0.0f) - v.env) * (on ? 0.01f : 0.002f);
+                    const float a = (float) (v.phase * juce::MathConstants<double>::twoPi);
+                    const float s = (std::sin (a) + 0.3f * std::sin (2 * a) + 0.12f * std::sin (3 * a)) * v.env * v.gain;
+                    out.addSample (0, i, s); out.addSample (1, i, s);
+                    v.phase += step; v.phase -= std::floor (v.phase);
+                    if (! on && v.env < 0.001f) { v.note = -1; break; }
+                }
+            }
+            pos = end;
+        }
+    }
+};
+
 struct Track
 {
     juce::String name;
@@ -32,6 +86,7 @@ struct Track
     float level = 0.0f;                       // meter
     std::vector<Clip> clips;
     std::unique_ptr<PluginSlot> instrument;
+    SimpleSynth synth;
     std::vector<std::unique_ptr<PluginSlot>> effects;
     juce::MidiMessageCollector live;          // MIDI dal vivo verso questa traccia
     std::vector<std::pair<int, int>> sounding; // note della sequenza attive (canale, nota)

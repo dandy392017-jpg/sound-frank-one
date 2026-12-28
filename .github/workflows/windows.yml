@@ -1,13 +1,35 @@
 name: Compila Sound Frank One per Windows
-on: [push, workflow_dispatch]
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   windows:
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - run: cmake -S . -B build -A x64
+      - run: cmake -S . -B build -A x64 -DSF1_TESTS=ON
       - run: cmake --build build --config Release --parallel
+      - name: Collaudo su Windows
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $exe = "build/SoundFrankOne_artefacts/Release/Sound Frank One.exe"
+          $vst = (Resolve-Path "build/SF1TestSynth_artefacts/Release/VST3/SF1 Test Synth.vst3").Path
+          $p = Start-Process $exe -ArgumentList '--selftest', "`"$vst`"" -Wait -PassThru -RedirectStandardOutput test.log
+          Get-Content test.log
+          exit $p.ExitCode
       - uses: actions/upload-artifact@v4
         with:
           name: SoundFrankOne-Windows
           path: build/SoundFrankOne_artefacts/Release/*.exe
+      - name: Copia l'exe nel ramo "build"
+        shell: bash
+        run: |
+          mkdir out && cp "build/SoundFrankOne_artefacts/Release/Sound Frank One.exe" out/
+          cd out && git init -q -b build && git add .
+          git -c user.name=build -c user.email=build@localhost commit -qm "exe compilato da $GITHUB_SHA"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" build
